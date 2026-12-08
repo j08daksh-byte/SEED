@@ -32,10 +32,11 @@ class GroqProvider(AIProvider):
         self.settings = settings
 
     def _client(self) -> AsyncGroq:
+        # Disable implicit SDK retries to enforce strict bounded zero-spend control
         return AsyncGroq(
             api_key=self.settings.groq_api_key,
             timeout=45.0,
-            max_retries=1,
+            max_retries=0,
         )
 
     def capabilities(self) -> ProviderCapabilities:
@@ -145,11 +146,12 @@ class GroqProvider(AIProvider):
         tool_buffer: dict[int, dict[str, str]] = {}
         finish_reason = ""
 
+        bounded_tokens = max(64, min(int(max_tokens), 1800))
         kwargs: dict[str, Any] = {
             "model": model,
             "messages": messages,
             "temperature": temperature,
-            "max_tokens": max_tokens,
+            "max_tokens": bounded_tokens,
             "stream": True,
         }
         if tools:

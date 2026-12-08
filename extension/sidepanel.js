@@ -200,7 +200,26 @@ async function refreshBackendStatus() {
     el.statusBackend.textContent = "● Online";
     el.statusBackend.className = "pill pill-ok";
 
-    const cfgResp = await apiFetch("/api/v1/config/status");
+    let cfgResp;
+    try {
+      cfgResp = await apiFetch("/api/v1/config/status");
+    } catch (pairErr) {
+      el.statusBackend.textContent = "● Pairing Needed";
+      el.statusBackend.className = "pill pill-demo";
+      const extId = chrome?.runtime?.id || "unknown";
+      el.setBackendNote.textContent = `Backend online. Enter the local pairing token printed by start_milo.bat (Extension ID: ${extId}).`;
+      showBanner(
+        `First-time setup: open Settings (⚙) and paste the Local Pairing Token from start_milo.bat (or allowlist ID: ${extId}).`,
+        [
+          {
+            label: "Open Pairing Settings",
+            primary: true,
+            onClick: () => el.drawerSettings.classList.remove("hidden")
+          }
+        ]
+      );
+      return;
+    }
     if (!cfgResp.ok) throw new Error("Could not read config status");
     const cfg = await cfgResp.json();
     state.config = cfg;
@@ -384,11 +403,12 @@ async function attachScreenshot() {
 // Listen for tab switching / navigation from background.js
 chrome.runtime.onMessage.addListener((msg) => {
   if (msg.type === "TAB_CHANGED") {
-    if (state.capturedPage && msg.tab?.url && msg.tab.url !== state.capturedPage.url) {
+    if (state.capturedPage) {
       el.lensDot.className = "lens-dot warn";
-      el.lensTitle.textContent = `Switched to: ${msg.tab.title || "New Tab"}`;
-      el.lensSubtitle.textContent = "Previous capture detached — click Capture Page to inspect this tab";
+      el.lensTitle.textContent = `Tab updated: ${msg.tab?.title || "Active Tab"}`;
+      el.lensSubtitle.textContent = "Previous capture cleared to prevent stale context — click Capture Page";
       state.capturedPage = null;
+      el.btnClearPage.classList.add("hidden");
       renderAttachmentChips();
     }
   }
@@ -653,42 +673,98 @@ function renderActionCard(container, card) {
       </div>
       <div class="muted">${escapeHtml(card.note)}</div>
       <div class="card-actions">
-        <button class="btn-teal-sm btn-open-tab">Open Search Tab</button>
-        <button class="btn-ghost-sm btn-cap-compare">Capture & Compare Results</button>
+        <button class="btn-teal-sm btn-open-research">Open & Research</button>
+        <button class="btn-ghost-sm btn-cap-compare">Capture Active Tab & Compare</button>
       </div>
       <div class="muted card-result hidden"></div>
     `;
     const resEl = div.querySelector(".card-result");
-    div.querySelector(".btn-open-tab").addEventListener("click", async () => {
-      const r = await chrome.runtime.sendMessage({ type: "OPEN_APPROVED_TAB", url: card.url });
-      if (!r?.ok) {
-        resEl.textContent = r?.message || "Could not open tab.";
+
+    async function runGroundedComparisonFromPage(page) {
+      if (!page) return;
+      if (page.captchaDetected) {
+        resEl.textContent = "CAPTCHA / human verification detected on page. Please complete it manually — MILO never bypasses CAPTCHAs.";
         resEl.classList.remove("hidden");
+        return;
+      }
+      state.capturedPage = page;
+      updateLensUI();
+      const compResp = await apiFetch("/api/v1/navigator/compare", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          items: page.extractedItems || [],
+          max_budget: card.max_budget || null,
+          source_url: page.url || card.url
+        })
+      });
+      const compData = await compResp.json().catch(() => ({}));
+      if (compData.items && compData.items.length > 0) {
+        renderActionCard(container, { type: "comparison_table", ...compData });
+        resEl.textContent = `Collected ${compData.items.length} observed listing(s) from ${card.site_name}.`;
+        resEl.classList.remove("hidden");
+        sendMessage(
+          `Compare these observed items from ${card.site_name}` +
+            (card.max_budget ? ` against budget ${card.currency} ${card.max_budget}` : "") +
+            ", highlight best trade-offs, and include clickable source links."
+        );
       } else {
-        resEl.textContent = "Opened approved search tab. Once loaded, click 'Capture & Compare Results'.";
+        resEl.textContent = "Opened page, but no structured product cards were extracted automatically. Select items or click Capture Page once results finish rendering.";
         resEl.classList.remove("hidden");
       }
+    }
+
+    div.querySelector(".btn-open-research").addEventListener("click", async () => {
+      resEl.textContent = `Opening ${card.site_name} search tab...`;
+      resEl.classList.remove("hidden");
+      const r = await chrome.runtime.sendMessage({ type: "OPEN_AND_COLLECT_APPROVED_SEARCH", url: card.url });
+      if (!r?.ok) {
+        resEl.textContent = r?.message || "Could not open tab.";
+        return;
+      }
+      if (r.needsPermission && r.originPattern) {
+        resEl.innerHTML = "";
+        const msgSpan = document.createElement("span");
+        msgSpan.textContent = `Tab opened. Grant read access on ${card.site_domain} to extract & compare visible listings: `;
+        const grantBtn = document.createElement("button");
+        grantBtn.className = "btn-teal-sm";
+        grantBtn.textContent = "Grant Site Access & Compare";
+        grantBtn.addEventListener("click", async () => {
+          const ok = await chrome.permissions.request({ origins: [r.originPattern] });
+          if (ok) {
+            const cap = await chrome.runtime.sendMessage({ type: "CAPTURE_ACTIVE_TAB" });
+            if (cap?.ok) await runGroundedComparisonFromPage(cap.page);
+          }
+        });
+        resEl.appendChild(msgSpan);
+        resEl.appendChild(grantBtn);
+        return;
+      }
+      await runGroundedComparisonFromPage(r.page);
     });
+
     div.querySelector(".btn-cap-compare").addEventListener("click", async () => {
       const ok = await captureActivePage();
-      if (ok) {
-        sendMessage(
-          `Compare the observed items on this ${card.site_name} page` +
-            (card.max_budget ? ` within budget ${card.currency} ${card.max_budget}` : "") +
-            ", highlight trade-offs, and include source links."
-        );
+      if (ok && state.capturedPage) {
+        await runGroundedComparisonFromPage(state.capturedPage);
       }
     });
   } else if (card.type === "comparison_table") {
     const rowsHtml = (card.items || [])
-      .map(
-        (it) => `
+      .map((it) => {
+        const budgetTag =
+          it.within_budget === true
+            ? "<span class='card-badge verified'>In Budget</span>"
+            : it.within_budget === false
+              ? "<span class='card-badge demo'>Over</span>"
+              : "";
+        return `
         <tr>
-          <td><a href="${escapeHtml(it.url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(it.title.slice(0, 52))}</a></td>
-          <td>${escapeHtml(it.price)}</td>
+          <td><a href="${escapeHtml(it.url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(it.title.slice(0, 48))}</a></td>
+          <td>${escapeHtml(it.price)} ${budgetTag}</td>
           <td>${escapeHtml(it.rating)}</td>
-        </tr>`
-      )
+        </tr>`;
+      })
       .join("");
     div.innerHTML = `
       <div class="card-head">

@@ -8,7 +8,7 @@ This project follows a **reuse-first engineering policy**: proven original MILO 
 
 | Original MILO Module (`E:\MILO\dev_workspaces\_tmp_unified_dev`) | SEED Destination | Adaptation & Value |
 |---|---|---|
-| `core/council/free_provider_adapters.py` (`GroqFreeAdapter`, `ZeroSpendGuard`) | `backend/ai/groq_provider.py` | Enforces `ALLOWED_FREE_MODELS` (`openai/gpt-oss-120b`, `openai/gpt-oss-20b`, `qwen/qwen3.8-27b`) and blocks enterprise-only models (`llama-3.3-70b-versatile`) with automatic fallback. |
+| `core/council/free_provider_adapters.py` (`GroqFreeAdapter`, `ZeroSpendGuard`) | `backend/ai/groq_provider.py`, `backend/db.py` | Enforces `ALLOWED_FREE_MODELS` (`openai/gpt-oss-120b`, `openai/gpt-oss-20b`, `qwen/qwen3.8-27b`), blocks enterprise-only models, disables blind SDK retries (`max_retries=0`), and tracks RPM/RPD/TPD ceilings in SQLite `quota_usage`. |
 | `core/antigravity.py` (`CREDENTIAL_PATTERNS`, `sanitize_text`) | `backend/services/redactor.py`, `backend/services/prompt_guard.py` | Scrubs accidental API keys/tokens (`gsk_`, `sk-`, `AIza`, `ghp_`, `AKIA`, `milo_`, bearer tokens) before storage or LLM dispatch. |
 | `core/context/memory_index.py` (`MemoryIndex`, `escape_retrieved_tags`) | `backend/services/contextual_memory.py` | Local SQLite FTS5 + BM25 contextual memory with SHA-256 deduplication and delimiter tag escaping for captured Lens pages and user notes. |
 | `core/economy/context_compactor.py` (`ContextCompactor`) | `backend/services/context_compactor.py`, `backend/services/prompt_guard.py` | Normalizes whitespace and compacts oversized page text (40% head / 60% tail) to stay within free-tier TPM limits. |

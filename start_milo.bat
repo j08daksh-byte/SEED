@@ -29,6 +29,7 @@ if errorlevel 1 (
 )
 
 echo [MILO] Starting FastAPI server on http://127.0.0.1:8788 ...
+"%PYTHON_EXE%" -c "from backend.config import settings; print('[MILO] Local Pairing Token (paste in extension Settings once):', settings.api_token)"
 echo [MILO] Press Ctrl+C to stop.
 "%PYTHON_EXE%" -m uvicorn backend.main:app --host 127.0.0.1 --port 8788
 pause

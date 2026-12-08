@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import html
 import json
 import re
@@ -23,7 +24,11 @@ from backend.services.navigator_service import (
     build_grounded_comparison,
     parse_navigation_intent,
 )
-from backend.services.prompt_guard import sanitize_page_context, validate_tool_call_policy
+from backend.services.prompt_guard import (
+    sanitize_email_context,
+    sanitize_page_context,
+    validate_tool_call_policy,
+)
 from backend.services.redactor import sanitize_text
 
 # Adapted from MILO chat_service.py zero-token EN/Hinglish greeting fast-path
@@ -49,7 +54,10 @@ _HINGLISH_MARKERS = (
 TOOL_PERMISSION_LEVELS: dict[str, str] = {
     "gmail_search": "READ_ONLY",
     "gmail_read_thread": "READ_ONLY",
+    "gmail_list_drafts": "READ_ONLY",
     "gmail_create_draft": "SAFE_RESTRICTED_WRITE",
+    "gmail_update_draft": "SAFE_RESTRICTED_WRITE",
+    "gmail_delete_draft": "CONSEQUENTIAL_MUTATION",
     "gmail_propose_send": "CONSEQUENTIAL_MUTATION",
     "gmail_modify_labels": "CONSEQUENTIAL_MUTATION",
     "navigator_prepare_search": "READ_ONLY",
@@ -109,6 +117,36 @@ TOOLS_SCHEMA: list[dict[str, Any]] = [
                     "thread_id": {"type": "string", "description": "Optional threadId for reply draft"},
                 },
                 "required": ["to", "subject", "body"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "gmail_list_drafts",
+            "description": "List saved drafts in Gmail (or labeled Demo Mode).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "max_results": {"type": "integer", "description": "Max drafts to return (1-10)"},
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "gmail_update_draft",
+            "description": "Update an existing saved Gmail draft by draft_id.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "draft_id": {"type": "string", "description": "Draft ID to update"},
+                    "to": {"type": "string", "description": "Recipient email address"},
+                    "subject": {"type": "string", "description": "Updated subject"},
+                    "body": {"type": "string", "description": "Updated plain-text body"},
+                },
+                "required": ["draft_id", "to", "subject", "body"],
             },
         },
     },
@@ -521,12 +559,20 @@ class ChatOrchestrator:
             has_screenshot=screenshot_attached,
         )
 
-        # Build message history (last 14 messages)
+        # Build message history (last 14 messages), scrubbing prior mailbox turns if live consent is off
         history = self.db.get_messages(conv_id, limit=14)
         llm_messages: list[dict[str, Any]] = [{"role": "system", "content": system_prompt}]
+        live_connected = bool(gmail_status.get("connected"))
+        allow_mail_history = bool(gmail_status.get("mailbox_ai_consent")) or (not live_connected)
         for item in history[:-1]:
             if item["role"] in ("user", "assistant") and item["content"]:
-                llm_messages.append({"role": item["role"], "content": item["content"]})
+                used_mail_in_msg = any(
+                    str(tc.get("name", "")).startswith("gmail_")
+                    for tc in (item.get("tool_calls") or [])
+                )
+                if used_mail_in_msg and not allow_mail_history:
+                    continue
+                llm_messages.append({"role": item["role"], "content": sanitize_text(item["content"])[:4000]})
 
         current_user_content = user_message
         if attached_document and attached_document.get("extracted_text"):
@@ -558,9 +604,25 @@ class ChatOrchestrator:
 
         final_text = ""
         model_used = model_override or self.db.get_setting("active_model") or self.settings.default_model
+        compactor = ContextCompactor()
+        has_email_context = False
 
         max_rounds = 5
         for round_idx in range(max_rounds):
+            within_quota, quota_info = self.db.check_quota_budget(self.ai.capabilities().provider_name)
+            if not within_quota:
+                yield _sse(
+                    "error",
+                    {
+                        "code": "quota_budget_reached",
+                        "message": (
+                            f"Zero-spend safety ceiling reached ({quota_info['minute_requests']}/{quota_info['max_rpm']} RPM, "
+                            f"{quota_info['day_requests']}/{quota_info['max_rpd']} RPD). Wait a moment before retrying."
+                        ),
+                    },
+                )
+                return
+
             yield _sse(
                 "status",
                 {
@@ -590,6 +652,11 @@ class ChatOrchestrator:
                     had_error = True
                     yield _sse("error", {"code": ev.error_code, "message": ev.error_message})
                     break
+
+            est_tokens = compactor.estimate_tokens(
+                " ".join(str(m.get("content") or "") for m in llm_messages) + round_text
+            )
+            self.db.record_quota_usage(self.ai.capabilities().provider_name, model_used, est_tokens)
 
             if had_error:
                 return
@@ -646,6 +713,7 @@ class ChatOrchestrator:
                     tool_name=tc.name,
                     user_message=user_message,
                     has_page_context=bool(sanitized_page),
+                    has_email_context=has_email_context,
                 )
                 if not allowed:
                     tool_output = {"ok": False, "blocked_by_security_policy": True, "error": policy_reason}
@@ -657,6 +725,8 @@ class ChatOrchestrator:
                         page_context=page_context,
                         gmail_status=gmail_status,
                     )
+                    if tc.name in ("gmail_search", "gmail_read_thread") and tool_output.get("ok"):
+                        has_email_context = True
                     for c in new_cards:
                         collected_cards.append(c)
                         yield _sse("card", c)
@@ -730,17 +800,24 @@ class ChatOrchestrator:
         mail_tools = {
             "gmail_search",
             "gmail_read_thread",
+            "gmail_list_drafts",
             "gmail_create_draft",
+            "gmail_update_draft",
             "gmail_propose_send",
             "gmail_modify_labels",
         }
+        # Re-read live gmail status at actual execution boundary
+        gmail_status = self.gmail.get_status()
+        bound_mode = gmail_status.get("mode", "demo")
+        bound_email = gmail_status.get("email")
+
         if tc.name in mail_tools and gmail_status.get("connected") and not gmail_status.get("mailbox_ai_consent"):
             cards.append(
                 {
                     "type": "consent_required",
                     "title": "Mailbox AI Processing Consent Required",
                     "description": (
-                        "Your live Gmail is connected. Before sending mailbox contents to the AI model, "
+                        f"Live Gmail ({bound_email}) is connected. Before sending mailbox contents to the AI model, "
                         "please grant informed permission below."
                     ),
                 }
@@ -757,9 +834,11 @@ class ChatOrchestrator:
 
         try:
             if tc.name == "gmail_search":
-                res = self.gmail.search_messages(
-                    query=str(args.get("query") or "in:inbox"),
-                    max_results=int(args.get("max_results") or 8),
+                res = sanitize_email_context(
+                    self.gmail.search_messages(
+                        query=str(args.get("query") or "in:inbox"),
+                        max_results=int(args.get("max_results") or 8),
+                    )
                 )
                 count = len(res.get("results", []))
                 cards.append(
@@ -773,13 +852,26 @@ class ChatOrchestrator:
                 return {**res, "ok": True, "summary": f"Found {count} thread(s)"}, cards, sources
 
             if tc.name == "gmail_read_thread":
-                res = self.gmail.read_thread(str(args.get("thread_id") or ""))
+                res = sanitize_email_context(self.gmail.read_thread(str(args.get("thread_id") or "")))
                 thread = res.get("thread", {})
                 return (
                     {**res, "ok": True, "summary": f"Read thread: {thread.get('subject', '')[:60]}"},
                     cards,
                     sources,
                 )
+
+            if tc.name == "gmail_list_drafts":
+                res = self.gmail.list_drafts(max_results=int(args.get("max_results") or 10))
+                return {**res, "ok": True, "summary": f"Listed {len(res.get('drafts', []))} draft(s)"}, cards, sources
+
+            if tc.name == "gmail_update_draft":
+                res = self.gmail.update_draft(
+                    draft_id=str(args.get("draft_id") or ""),
+                    to=str(args.get("to") or "").strip(),
+                    subject=str(args.get("subject") or "").strip(),
+                    body=str(args.get("body") or "").strip(),
+                )
+                return {**res, "ok": True, "summary": f"Updated draft ({args.get('draft_id')})"}, cards, sources
 
             if tc.name == "gmail_create_draft":
                 to = str(args.get("to") or "").strip()
@@ -788,17 +880,22 @@ class ChatOrchestrator:
                 thread_id = args.get("thread_id")
                 res = self.gmail.create_draft(to=to, subject=subject, body=body, thread_id=thread_id)
                 draft = res.get("draft", {})
-                # Also create a pending send confirmation so user can edit or send right away if desired
+                action_payload = {
+                    "to": to,
+                    "subject": subject,
+                    "body": body,
+                    "thread_id": thread_id,
+                    "draft_id": draft.get("draftId"),
+                    "mode": bound_mode,
+                    "account_email": bound_email,
+                }
+                action_payload["payload_sha256"] = hashlib.sha256(
+                    json.dumps(action_payload, sort_keys=True).encode("utf-8")
+                ).hexdigest()
                 pending = self.db.create_pending_action(
                     conversation_id=conv_id,
                     action_type="gmail_send",
-                    payload={
-                        "to": to,
-                        "subject": subject,
-                        "body": body,
-                        "thread_id": thread_id,
-                        "draft_id": draft.get("draftId"),
-                    },
+                    payload=action_payload,
                 )
                 cards.append(
                     {
@@ -806,6 +903,8 @@ class ChatOrchestrator:
                         "action_id": pending["id"],
                         "status": "pending",
                         "is_demo": res.get("is_demo", False),
+                        "account_email": bound_email,
+                        "expires_at": pending.get("expires_at"),
                         "draft_saved": True,
                         "draft_id": draft.get("draftId"),
                         "to": to,
@@ -823,16 +922,22 @@ class ChatOrchestrator:
                 thread_id = args.get("thread_id")
                 in_reply_to = args.get("in_reply_to")
                 is_demo = (not gmail_status.get("connected")) and gmail_status.get("demo_mode", False)
+                action_payload = {
+                    "to": to,
+                    "subject": subject,
+                    "body": body,
+                    "thread_id": thread_id,
+                    "in_reply_to": in_reply_to,
+                    "mode": bound_mode,
+                    "account_email": bound_email,
+                }
+                action_payload["payload_sha256"] = hashlib.sha256(
+                    json.dumps(action_payload, sort_keys=True).encode("utf-8")
+                ).hexdigest()
                 pending = self.db.create_pending_action(
                     conversation_id=conv_id,
                     action_type="gmail_send",
-                    payload={
-                        "to": to,
-                        "subject": subject,
-                        "body": body,
-                        "thread_id": thread_id,
-                        "in_reply_to": in_reply_to,
-                    },
+                    payload=action_payload,
                 )
                 cards.append(
                     {
@@ -840,6 +945,8 @@ class ChatOrchestrator:
                         "action_id": pending["id"],
                         "status": "pending",
                         "is_demo": is_demo,
+                        "account_email": bound_email,
+                        "expires_at": pending.get("expires_at"),
                         "draft_saved": False,
                         "to": to,
                         "subject": subject,
@@ -864,15 +971,21 @@ class ChatOrchestrator:
                 remove_labels = [str(x) for x in (args.get("remove_labels") or [])]
                 reason = str(args.get("reason") or "Update message labels")
                 is_demo = (not gmail_status.get("connected")) and gmail_status.get("demo_mode", False)
+                action_payload = {
+                    "message_or_thread_id": msg_or_thread_id,
+                    "add_labels": add_labels,
+                    "remove_labels": remove_labels,
+                    "reason": reason,
+                    "mode": bound_mode,
+                    "account_email": bound_email,
+                }
+                action_payload["payload_sha256"] = hashlib.sha256(
+                    json.dumps(action_payload, sort_keys=True).encode("utf-8")
+                ).hexdigest()
                 pending = self.db.create_pending_action(
                     conversation_id=conv_id,
                     action_type="gmail_modify_labels",
-                    payload={
-                        "message_or_thread_id": msg_or_thread_id,
-                        "add_labels": add_labels,
-                        "remove_labels": remove_labels,
-                        "reason": reason,
-                    },
+                    payload=action_payload,
                 )
                 cards.append(
                     {
@@ -880,6 +993,8 @@ class ChatOrchestrator:
                         "action_id": pending["id"],
                         "status": "pending",
                         "is_demo": is_demo,
+                        "account_email": bound_email,
+                        "expires_at": pending.get("expires_at"),
                         "message_or_thread_id": msg_or_thread_id,
                         "add_labels": add_labels,
                         "remove_labels": remove_labels,

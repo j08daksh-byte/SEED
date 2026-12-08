@@ -112,31 +112,40 @@ function domExtractPageContext() {
     pageKind = "github_repo";
   }
 
+  // Detect CAPTCHA / anti-bot gates honestly (NEVER bypass!)
+  const bodySnippet = (document.body?.innerText || "").slice(0, 2500).toLowerCase();
+  const captchaDetected = Boolean(
+    document.querySelector("form[action*='validateCaptcha'], #captchacharacters, .g-recaptcha, iframe[src*='recaptcha'], iframe[src*='hcaptcha'], iframe[src*='turnstile']") ||
+    /enter the characters you see below|type the characters you see|robot or human|verify you are human/i.test(bodySnippet)
+  );
+
   // Extract visible structured items when on e-commerce / search pages (never fabricate!)
   const extractedItems = [];
-  if (host.includes("amazon.")) {
+  if (!captchaDetected && host.includes("amazon.")) {
     const cards = document.querySelectorAll('[data-component-type="s-search-result"]');
     cards.forEach((card) => {
-      if (extractedItems.length >= 8) return;
+      if (extractedItems.length >= 10) return;
       const titleEl = card.querySelector("h2 a span, h2 span");
       const priceWhole = card.querySelector(".a-price .a-price-whole")?.innerText?.trim() || "";
+      const priceFrac = card.querySelector(".a-price .a-price-fraction")?.innerText?.trim() || "";
       const priceSymbol = card.querySelector(".a-price .a-price-symbol")?.innerText?.trim() || "₹";
       const ratingEl = card.querySelector(".a-icon-alt")?.innerText?.trim() || "";
-      const linkEl = card.querySelector("h2 a");
+      const linkEl = card.querySelector("h2 a, a.a-link-normal[href*='/dp/']");
       const itemTitle = titleEl?.innerText?.trim();
       if (itemTitle) {
+        const formattedPrice = priceWhole ? `${priceSymbol}${priceWhole}${priceFrac ? "." + priceFrac : ""}` : "";
         extractedItems.push({
           title: itemTitle,
-          price: priceWhole ? `${priceSymbol}${priceWhole}` : "",
+          price: formattedPrice,
           rating: ratingEl,
           url: linkEl ? linkEl.href : url
         });
       }
     });
-  } else if (host.includes("flipkart.")) {
+  } else if (!captchaDetected && host.includes("flipkart.")) {
     const cards = document.querySelectorAll("[data-id]");
     cards.forEach((card) => {
-      if (extractedItems.length >= 8) return;
+      if (extractedItems.length >= 10) return;
       const titleEl = card.querySelector("a[title], div.KzDlHZ, a.wjcEIp");
       const priceEl = card.querySelector("div.Nx9bqj");
       const ratingEl = card.querySelector("div.XQDdHH");
@@ -214,6 +223,7 @@ function domExtractPageContext() {
     url,
     title,
     pageKind,
+    captchaDetected,
     articleByline,
     usedReadability: Boolean(readableText),
     metaDescription: metaDesc.slice(0, 400),
@@ -333,6 +343,73 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       }
       const created = await chrome.tabs.create({ url: targetUrl, active: true });
       sendResponse({ ok: true, tabId: created.id, url: targetUrl });
+      return;
+    }
+
+    if (message.type === "OPEN_AND_COLLECT_APPROVED_SEARCH") {
+      const targetUrl = message.url || "";
+      if (!isApprovedUrl(targetUrl)) {
+        sendResponse({ ok: false, message: "Blocked: URL is outside MILO's approved domain allowlist." });
+        return;
+      }
+      const originPattern = getOriginPattern(targetUrl);
+      const created = await chrome.tabs.create({ url: targetUrl, active: true });
+
+      // Wait briefly for initial load completion (max 9s)
+      await new Promise((resolve) => {
+        let settled = false;
+        const timer = setTimeout(() => {
+          if (!settled) {
+            settled = true;
+            chrome.tabs.onUpdated.removeListener(onUpd);
+            resolve();
+          }
+        }, 9000);
+        function onUpd(tabId, info) {
+          if (tabId === created.id && info.status === "complete") {
+            if (!settled) {
+              settled = true;
+              clearTimeout(timer);
+              chrome.tabs.onUpdated.removeListener(onUpd);
+              resolve();
+            }
+          }
+        }
+        chrome.tabs.onUpdated.addListener(onUpd);
+      });
+
+      const hasPerm = originPattern
+        ? await chrome.permissions.contains({ origins: [originPattern] }).catch(() => false)
+        : false;
+      if (!hasPerm) {
+        sendResponse({
+          ok: true,
+          opened: true,
+          needsPermission: true,
+          originPattern,
+          tabId: created.id,
+          url: targetUrl
+        });
+        return;
+      }
+
+      try {
+        const res = await chrome.scripting.executeScript({
+          target: { tabId: created.id },
+          func: domExtractPageContext
+        });
+        const page = res?.[0]?.result;
+        sendResponse({ ok: true, opened: true, needsPermission: false, page, tabId: created.id });
+      } catch (err) {
+        sendResponse({
+          ok: true,
+          opened: true,
+          needsPermission: true,
+          originPattern,
+          tabId: created.id,
+          detail: String(err?.message || err)
+        });
+      }
       return;
     }
 

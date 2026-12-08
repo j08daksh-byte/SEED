@@ -71,8 +71,21 @@ class Database:
                     idempotency_key TEXT UNIQUE NOT NULL,
                     result_json TEXT,
                     created_at TEXT NOT NULL,
+                    expires_at TEXT,
                     executed_at TEXT,
                     FOREIGN KEY (conversation_id) REFERENCES conversations(id) ON DELETE CASCADE
+                );
+
+                CREATE TABLE IF NOT EXISTS quota_usage (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    provider TEXT NOT NULL,
+                    model TEXT NOT NULL,
+                    window_day TEXT NOT NULL,
+                    window_minute TEXT NOT NULL,
+                    requests INTEGER NOT NULL DEFAULT 0,
+                    estimated_tokens INTEGER NOT NULL DEFAULT 0,
+                    updated_at TEXT NOT NULL,
+                    UNIQUE(provider, window_day, window_minute)
                 );
 
                 CREATE TABLE IF NOT EXISTS settings (
@@ -105,6 +118,13 @@ class Database:
                 );
                 """
             )
+            # Safe schema migration for existing dev SQLite databases
+            cols = {
+                row["name"]
+                for row in conn.execute("PRAGMA table_info(pending_actions)").fetchall()
+            }
+            if "expires_at" not in cols:
+                conn.execute("ALTER TABLE pending_actions ADD COLUMN expires_at TEXT")
 
     # --- Settings ---
     def get_setting(self, key: str, default: Optional[str] = None) -> Optional[str]:
@@ -266,23 +286,28 @@ class Database:
                 )
             return out
 
-    # --- Pending Confirmation Actions (Duplicate-Send Guard) ---
+    # --- Pending Confirmation Actions (Bound + Expiring + Duplicate-Send Guard) ---
     def create_pending_action(
         self,
         conversation_id: str,
         action_type: str,
         payload: dict[str, Any],
+        ttl_minutes: int = 15,
     ) -> dict[str, Any]:
+        from datetime import timedelta
+
         action_id = str(uuid.uuid4())
         idempotency_key = f"{action_type}_{uuid.uuid4().hex}"
-        now = _utc_now()
+        now_dt = datetime.now(timezone.utc)
+        now = now_dt.isoformat()
+        expires_at = (now_dt + timedelta(minutes=max(1, ttl_minutes))).isoformat()
         with self.connect() as conn:
             conn.execute(
                 """
-                INSERT INTO pending_actions (id, conversation_id, action_type, payload_json, status, idempotency_key, created_at)
-                VALUES (?, ?, ?, ?, 'pending', ?, ?)
+                INSERT INTO pending_actions (id, conversation_id, action_type, payload_json, status, idempotency_key, created_at, expires_at)
+                VALUES (?, ?, ?, ?, 'pending', ?, ?, ?)
                 """,
-                (action_id, conversation_id, action_type, json.dumps(payload), idempotency_key, now),
+                (action_id, conversation_id, action_type, json.dumps(payload), idempotency_key, now, expires_at),
             )
         return {
             "id": action_id,
@@ -292,6 +317,7 @@ class Database:
             "status": "pending",
             "idempotency_key": idempotency_key,
             "created_at": now,
+            "expires_at": expires_at,
         }
 
     def get_pending_action(self, action_id: str) -> Optional[dict[str, Any]]:
@@ -311,6 +337,7 @@ class Database:
                 "idempotency_key": row["idempotency_key"],
                 "result": json.loads(row["result_json"]) if row["result_json"] else None,
                 "created_at": row["created_at"],
+                "expires_at": row["expires_at"] if "expires_at" in row.keys() else None,
                 "executed_at": row["executed_at"],
             }
 
@@ -373,10 +400,68 @@ class Database:
             conn.execute("DELETE FROM oauth_states WHERE state = ?", (state,))
             return dict(row)
 
-    # --- Audit Log ---
+    # --- Audit Log & Quota Accounting ---
     def log_event(self, event_type: str, detail: dict[str, Any]) -> None:
         with self.connect() as conn:
             conn.execute(
                 "INSERT INTO audit_log (event_type, detail_json, created_at) VALUES (?, ?, ?)",
                 (event_type, json.dumps(detail), _utc_now()),
+            )
+
+    def check_quota_budget(
+        self,
+        provider: str,
+        *,
+        max_rpm: int = 24,
+        max_rpd: int = 800,
+        max_tpd: int = 160000,
+    ) -> tuple[bool, dict[str, int]]:
+        now_dt = datetime.now(timezone.utc)
+        day_key = now_dt.strftime("%Y-%m-%d")
+        min_key = now_dt.strftime("%Y-%m-%dT%H:%M")
+        with self.connect() as conn:
+            day_row = conn.execute(
+                """
+                SELECT COALESCE(SUM(requests), 0) AS reqs, COALESCE(SUM(estimated_tokens), 0) AS toks
+                FROM quota_usage WHERE provider = ? AND window_day = ?
+                """,
+                (provider, day_key),
+            ).fetchone()
+            min_row = conn.execute(
+                """
+                SELECT COALESCE(SUM(requests), 0) AS reqs
+                FROM quota_usage WHERE provider = ? AND window_minute = ?
+                """,
+                (provider, min_key),
+            ).fetchone()
+        day_reqs = int(day_row["reqs"]) if day_row else 0
+        day_toks = int(day_row["toks"]) if day_row else 0
+        min_reqs = int(min_row["reqs"]) if min_row else 0
+        within = (min_reqs < max_rpm) and (day_reqs < max_rpd) and (day_toks < max_tpd)
+        return within, {
+            "minute_requests": min_reqs,
+            "day_requests": day_reqs,
+            "day_tokens": day_toks,
+            "max_rpm": max_rpm,
+            "max_rpd": max_rpd,
+            "max_tpd": max_tpd,
+        }
+
+    def record_quota_usage(self, provider: str, model: str, estimated_tokens: int) -> None:
+        now_dt = datetime.now(timezone.utc)
+        day_key = now_dt.strftime("%Y-%m-%d")
+        min_key = now_dt.strftime("%Y-%m-%dT%H:%M")
+        now = now_dt.isoformat()
+        with self.connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO quota_usage (provider, model, window_day, window_minute, requests, estimated_tokens, updated_at)
+                VALUES (?, ?, ?, ?, 1, ?, ?)
+                ON CONFLICT(provider, window_day, window_minute) DO UPDATE SET
+                    model = excluded.model,
+                    requests = quota_usage.requests + 1,
+                    estimated_tokens = quota_usage.estimated_tokens + excluded.estimated_tokens,
+                    updated_at = excluded.updated_at
+                """,
+                (provider, model, day_key, min_key, max(1, int(estimated_tokens)), now),
             )

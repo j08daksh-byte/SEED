@@ -2,13 +2,13 @@
 
 | Milestone | Phase | Status | Verification |
 |---|---|---|---|
-| M1 | Project Scaffold, SQLite & FastAPI Core | Done | `GET /health` 200, `401` auth guard, `403` origin guard |
-| M2 | Provider-Independent AI Adapter (Groq + EN/HI/Hinglish) | Done | Live Groq streaming & tool calls (`openai/gpt-oss-120b`, `qwen/qwen3.8-27b`) |
-| M3 | MILO Mail (Official Gmail OAuth 2.0 + Structured Tools + Confirmation Card) | Done | Verified editable confirmation card, idempotent duplicate-send prevention, OAuth error handling & Demo Mode |
-| M4 | Chrome MV3 Extension + Side Panel UI + MILO Lens | Done | `node --check` passed on `background.js` & `sidepanel.js`; visual screenshots captured |
-| M5 | MILO Navigator + Combined Multi-Step Workflows + Demo Mode | Done | Hinglish Navigator parse + grounded comparison + LinkedIn Lens → Prep → Email Confirm workflow passed |
-| M6 | End-to-End Verification, Docs, Screenshots & Final Push | Done | 11+ `pytest` cases passed; live loopback server verified |
-| M7 | Maximum Capability Expansion (PDF/CSV, Reports, Calendar, Form Assist, Multi-Provider) | Done | Verified `pypdf` extraction, `reportlab` PDF export, `.ics` + Google Cal, form assist, and capability catalog |
+| M1 | Project Scaffold, SQLite & FastAPI Core | Done | `GET /health` 200, `401` auth guard, `403` origin & pairing guard |
+| M2 | Provider-Independent AI Adapter (Groq + EN/HI/Hinglish) | Done | `groq==1.7.0` (`AsyncGroq`), `ALLOWED_FREE_MODELS` guard, `max_retries=0`, SQLite quota ledger |
+| M3 | MILO Mail (Gmail OAuth 2.0 + Draft Lifecycle + Bound Confirmations) | Implemented (Demo Verified; Live OAuth Pending Founder Credentials) | Verified editable confirmation card, mode/account/expiry binding, idempotent duplicate-send lock, SHA-256 receipts, threaded reply & draft lifecycle in Demo Mode |
+| M4 | Chrome MV3 Extension + Side Panel UI + MILO Lens | Done | Loaded unpacked MV3 extension in Microsoft Edge via CDP (`dadmlpnkgbcnlieacncnalilhfbgfiga`); verified strict pairing, Readability + DOMPurify, stale-context & permission recovery |
+| M5 | MILO Navigator + Combined Multi-Step Workflows + Demo Mode | Done | Bounded `Open & Research` workflow, CAPTCHA non-bypass guard, Hinglish budget comparison (`In Budget` / `Over`), LinkedIn Lens → Email Confirm |
+| M6 | Packaging, Docs & Real Extension Screenshots | Done | `start_milo.bat`, `README.md`, `ARCHITECTURE.md`, `GOOGLE_CLOUD_SETUP.md`, `DEMO_SCRIPT.md`, genuine Edge MV3 screenshots |
+| M7 | Maximum Capability Expansion (PDF/CSV, Reports, Calendar, Form Assist, Voice, Memory) | Done | Verified `pypdf` extraction, `reportlab` PDF export, Hinglish `.ics` + Google Cal, FTS5 memory, secret redactor, and form assist |
 
-## Remaining Founder Setup Action (Optional for Live Gmail)
-- Add Google Cloud OAuth 2.0 client credentials (`GOOGLE_CLIENT_ID` & `GOOGLE_CLIENT_SECRET` in `.env`, or `backend/data/credentials.json`) per [docs/GOOGLE_CLOUD_SETUP.md](GOOGLE_CLOUD_SETUP.md) to authorize a dedicated test Gmail mailbox. Until then, clearly labeled **DEMO DATA** mode is active.
+## Remaining Blocker / Founder Action Required
+- **Live Gmail API OAuth Verification**: `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` (or `backend/data/credentials.json`) are not yet provided in this workspace. Add test mailbox OAuth credentials per [GOOGLE_CLOUD_SETUP.md](GOOGLE_CLOUD_SETUP.md), connect via **Settings → Connect Gmail**, grant mailbox AI consent, and run a controlled live read/draft/send test on your authorized test Gmail account.

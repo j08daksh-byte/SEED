@@ -660,6 +660,15 @@ html, body {
   font-weight: 600;
 }
 
+.comp-table a {
+  color: var(--teal-bright);
+  text-decoration: none;
+}
+
+.comp-table a:hover {
+  text-decoration: underline;
+}
+
 /* Suggestions & Composer */
 .suggestion-strip {
   display: flex;

@@ -171,15 +171,41 @@ class DemoMailboxStore:
         self.drafts[draft_id] = draft
         return draft
 
+    def list_drafts(self) -> list[dict[str, Any]]:
+        return [copy.deepcopy(d) for d in self.drafts.values()]
+
+    def delete_draft(self, draft_id: str) -> bool:
+        return self.drafts.pop(draft_id, None) is not None
+
     def send_message(self, to: str, subject: str, body: str, thread_id: str | None = None) -> dict[str, Any]:
         msg_id = f"demo_sent_{uuid.uuid4().hex[:8]}"
+        now_iso = datetime.now(timezone.utc).isoformat()
+        target_thread_id = thread_id or f"demo_thread_{uuid.uuid4().hex[:6]}"
+        final_subject = subject
+        if thread_id:
+            for t in self.threads:
+                if t["threadId"] == thread_id:
+                    if not final_subject.lower().startswith("re:"):
+                        final_subject = f"Re: {final_subject}"
+                    t["messages"].append(
+                        {
+                            "id": msg_id,
+                            "from": DEMO_PROFILE_EMAIL,
+                            "to": to,
+                            "date": now_iso,
+                            "subject": final_subject,
+                            "body": body,
+                        }
+                    )
+                    t["snippet"] = body[:120]
+                    break
         record = {
             "id": msg_id,
-            "threadId": thread_id or f"demo_thread_{uuid.uuid4().hex[:6]}",
+            "threadId": target_thread_id,
             "to": to,
-            "subject": subject,
+            "subject": final_subject,
             "body": body,
-            "sentAt": datetime.now(timezone.utc).isoformat(),
+            "sentAt": now_iso,
             "is_demo": True,
             "note": "SIMULATED IN DEMO MODE — no real email left your device.",
         }

@@ -70,8 +70,14 @@ class GmailService:
     def is_demo_enabled(self) -> bool:
         return self.db.get_bool_setting("demo_mode", self.settings.demo_mode_default)
 
-    def has_mailbox_ai_consent(self) -> bool:
-        return self.db.get_bool_setting("mailbox_ai_consent", False)
+    def has_mailbox_ai_consent(self, current_email: Optional[str] = None) -> bool:
+        if not self.db.get_bool_setting("mailbox_ai_consent", False):
+            return False
+        if current_email:
+            bound = self.db.get_setting("mailbox_ai_consent_email")
+            if bound and bound != current_email:
+                return False
+        return True
 
     def get_status(self) -> dict[str, Any]:
         oauth_configured = self.settings.has_gmail_oauth_client()
@@ -89,9 +95,10 @@ class GmailService:
         return {
             "oauth_configured": oauth_configured,
             "connected": bool(connected_email),
+            "mode": "live" if connected_email else ("demo" if demo_active else "disconnected"),
             "email": connected_email or (DEMO_PROFILE_EMAIL if demo_active else None),
             "demo_mode": demo_active,
-            "mailbox_ai_consent": self.has_mailbox_ai_consent(),
+            "mailbox_ai_consent": self.has_mailbox_ai_consent(connected_email),
             "scopes": GMAIL_SCOPES,
             "setup_required": None
             if oauth_configured
@@ -145,12 +152,19 @@ class GmailService:
         service = build("gmail", "v1", credentials=creds, cache_discovery=False)
         profile = service.users().getProfile(userId="me").execute()
         email_addr = profile.get("emailAddress", "connected")
+        # Reset consent when connecting/switching accounts so the founder explicitly consents for this mailbox
+        prev_email = self.db.get_setting("mailbox_ai_consent_email")
+        if prev_email != email_addr:
+            self.db.set_setting("mailbox_ai_consent", "false")
+            self.db.set_setting("mailbox_ai_consent_email", email_addr)
         self.db.log_event("gmail_oauth_connected", {"email": email_addr})
         return {"connected": True, "email": email_addr}
 
     def disconnect(self) -> dict[str, Any]:
         if self.settings.gmail_token_path.exists():
             self.settings.gmail_token_path.unlink()
+        self.db.set_setting("mailbox_ai_consent", "false")
+        self.db.set_setting("mailbox_ai_consent_email", "")
         self.db.log_event("gmail_disconnected", {})
         return {"connected": False}
 
@@ -256,6 +270,7 @@ class GmailService:
                     {
                         "id": msg["id"],
                         "messageIdHeader": h.get("message-id", ""),
+                        "referencesHeader": h.get("references", ""),
                         "from": h.get("from", ""),
                         "to": h.get("to", ""),
                         "date": h.get("date", ""),
@@ -351,6 +366,43 @@ class GmailService:
         except HttpError as exc:
             raise GmailAuthError(f"Failed to update Gmail draft: {exc}") from exc
 
+    def list_drafts(self, max_results: int = 10) -> dict[str, Any]:
+        live, is_demo = self._require_live_or_demo()
+        if is_demo:
+            return {"mode": "demo", "is_demo": True, "drafts": demo_mailbox.list_drafts()[:max_results]}
+        try:
+            resp = live.users().drafts().list(userId="me", maxResults=min(max_results, 15)).execute()
+            drafts = []
+            for d in resp.get("drafts") or []:
+                full = live.users().drafts().get(userId="me", id=d["id"], format="metadata").execute()
+                msg = full.get("message", {})
+                h = self._headers_map(msg.get("payload", {}).get("headers", []))
+                drafts.append(
+                    {
+                        "draftId": d["id"],
+                        "messageId": msg.get("id"),
+                        "threadId": msg.get("threadId"),
+                        "to": h.get("to", ""),
+                        "subject": h.get("subject", "(No subject)"),
+                        "snippet": msg.get("snippet", ""),
+                        "is_demo": False,
+                    }
+                )
+            return {"mode": "live", "is_demo": False, "drafts": drafts}
+        except HttpError as exc:
+            raise GmailAuthError(f"Failed to list Gmail drafts: {exc}") from exc
+
+    def delete_draft(self, draft_id: str) -> dict[str, Any]:
+        live, is_demo = self._require_live_or_demo()
+        if is_demo:
+            ok = demo_mailbox.delete_draft(draft_id)
+            return {"mode": "demo", "is_demo": True, "deleted": ok, "draftId": draft_id}
+        try:
+            live.users().drafts().delete(userId="me", id=draft_id).execute()
+            return {"mode": "live", "is_demo": False, "deleted": True, "draftId": draft_id}
+        except HttpError as exc:
+            raise GmailAuthError(f"Failed to delete Gmail draft: {exc}") from exc
+
     def send_message(
         self,
         to: str,
@@ -358,6 +410,7 @@ class GmailService:
         body: str,
         thread_id: Optional[str] = None,
         in_reply_to: Optional[str] = None,
+        references: Optional[str] = None,
     ) -> dict[str, Any]:
         """Only invoked by the explicit user-confirmed action endpoint."""
         live, is_demo = self._require_live_or_demo()
@@ -366,7 +419,35 @@ class GmailService:
             return {"mode": "demo", "is_demo": True, "verified": True, "sent": sent}
 
         try:
-            raw = self._build_raw_mime(to=to, subject=subject, body=body, in_reply_to=in_reply_to)
+            final_subject = subject
+            reply_msg_id = in_reply_to
+            reply_refs = references
+            if thread_id and (not reply_msg_id or not final_subject.lower().startswith("re:")):
+                thread_meta = live.users().threads().get(
+                    userId="me",
+                    id=thread_id,
+                    format="metadata",
+                    metadataHeaders=["Message-ID", "References", "Subject"],
+                ).execute()
+                msgs = thread_meta.get("messages") or []
+                if msgs:
+                    last_h = self._headers_map(msgs[-1].get("payload", {}).get("headers", []))
+                    if not reply_msg_id:
+                        reply_msg_id = last_h.get("message-id")
+                    if not reply_refs:
+                        prev_refs = last_h.get("references", "")
+                        reply_refs = f"{prev_refs} {reply_msg_id}".strip() if reply_msg_id else prev_refs
+                    if not final_subject.lower().startswith("re:"):
+                        orig_sub = last_h.get("subject") or final_subject
+                        final_subject = orig_sub if orig_sub.lower().startswith("re:") else f"Re: {orig_sub}"
+
+            raw = self._build_raw_mime(
+                to=to,
+                subject=final_subject,
+                body=body,
+                in_reply_to=reply_msg_id,
+                references=reply_refs,
+            )
             payload: dict[str, Any] = {"raw": raw}
             if thread_id:
                 payload["threadId"] = thread_id
@@ -380,7 +461,7 @@ class GmailService:
                     "threadId": sent.get("threadId"),
                     "labelIds": sent.get("labelIds", []),
                     "to": to,
-                    "subject": subject,
+                    "subject": final_subject,
                 },
             }
         except HttpError as exc:

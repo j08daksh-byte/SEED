@@ -6,6 +6,7 @@ import base64
 import hashlib
 import json
 import secrets
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
 
@@ -142,25 +143,42 @@ def health() -> dict[str, Any]:
     }
 
 
+@app.get("/api/v1/auth/pairing-info")
+def pairing_info() -> dict[str, Any]:
+    return {
+        "pairing_required": True,
+        "allowed_extension_ids_configured": bool(settings.allowed_extension_ids),
+        "token_file_hint": "backend/data/.milo_token",
+    }
+
+
 @app.post("/api/v1/auth/pair")
 def pair_extension(request: Request, body: PairRequest) -> dict[str, Any]:
     """
-    Allows the Chrome extension (chrome-extension:// origin) or manual token holder
-    to pair with the local backend without exposing provider keys.
+    Pair ONLY when caller presents the local backend token OR originates from an
+    explicitly allowlisted chrome-extension://<id> in MILO_ALLOWED_EXTENSION_IDS.
     """
     origin = request.headers.get("origin") or ""
     if body.manual_token:
         if not secrets.compare_digest(body.manual_token.strip(), settings.api_token):
             raise HTTPException(status_code=401, detail="Provided local token did not match.")
+        if origin.startswith("chrome-extension://"):
+            ext_id = origin.replace("chrome-extension://", "").split("/")[0]
+            db.log_event("extension_paired_manual", {"extension_id": ext_id})
         return {"paired": True, "api_token": settings.api_token}
 
-    if origin.startswith("chrome-extension://") and _is_allowed_origin(origin):
-        db.log_event("extension_paired", {"origin": origin})
-        return {"paired": True, "api_token": settings.api_token}
+    if origin.startswith("chrome-extension://") and settings.allowed_extension_ids:
+        ext_id = origin.replace("chrome-extension://", "").split("/")[0]
+        if ext_id in settings.allowed_extension_ids:
+            db.log_event("extension_paired_allowlist", {"extension_id": ext_id})
+            return {"paired": True, "api_token": settings.api_token}
 
     raise HTTPException(
         status_code=403,
-        detail="Auto-pairing is restricted to authorized chrome-extension:// origins. Supply manual_token otherwise.",
+        detail=(
+            "Pairing requires the local token shown by start_milo.bat (backend/data/.milo_token) "
+            "or an explicitly allowlisted Extension ID in MILO_ALLOWED_EXTENSION_IDS."
+        ),
     )
 
 
@@ -194,8 +212,14 @@ async def config_status() -> dict[str, Any]:
 @app.post("/api/v1/config/preferences", dependencies=[Depends(require_auth)])
 def update_preferences(body: PreferencesUpdate) -> dict[str, Any]:
     if body.mailbox_ai_consent is not None:
+        gmail_stat = gmail_service.get_status()
         db.set_setting("mailbox_ai_consent", "true" if body.mailbox_ai_consent else "false")
-        db.log_event("mailbox_ai_consent_updated", {"consent": body.mailbox_ai_consent})
+        if body.mailbox_ai_consent and gmail_stat.get("email"):
+            db.set_setting("mailbox_ai_consent_email", str(gmail_stat["email"]))
+        db.log_event(
+            "mailbox_ai_consent_updated",
+            {"consent": body.mailbox_ai_consent, "email": gmail_stat.get("email")},
+        )
     if body.demo_mode is not None:
         db.set_setting("demo_mode", "true" if body.demo_mode else "false")
     if body.preferred_language is not None and body.preferred_language in ("auto", "en", "hi", "hinglish"):
@@ -282,6 +306,47 @@ def confirm_action(action_id: str, body: ConfirmActionRequest) -> dict[str, Any]
         }
     if existing["status"] != "pending":
         raise HTTPException(status_code=409, detail=f"Action cannot be confirmed in status '{existing['status']}'")
+
+    # Expiry check
+    expires_at = existing.get("expires_at")
+    if expires_at:
+        try:
+            exp_dt = datetime.fromisoformat(str(expires_at).replace("Z", "+00:00"))
+            if datetime.now(timezone.utc) > exp_dt:
+                db.complete_pending_action(action_id, "expired", {"error": "Pending action expired"})
+                raise HTTPException(status_code=409, detail="Pending action expired. Please generate a fresh confirmation card.")
+        except ValueError:
+            pass
+
+    # Revalidate original account, live/demo mode, and authorization before claiming
+    payload_preview = dict(existing["payload"])
+    current_gmail = gmail_service.get_status()
+    bound_mode = payload_preview.get("mode")
+    bound_email = payload_preview.get("account_email")
+    current_mode = current_gmail.get("mode")
+    current_email = current_gmail.get("email")
+
+    if bound_mode and current_mode != bound_mode:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"Mode mismatch: action was prepared in '{bound_mode}' mode "
+                f"but mailbox is currently in '{current_mode}' mode. Re-create the action safely."
+            ),
+        )
+    if bound_email and current_email != bound_email:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"Account mismatch: action was prepared for '{bound_email}' "
+                f"but active mailbox is '{current_email}'. Re-create the action safely."
+            ),
+        )
+    if current_mode == "live" and not current_gmail.get("mailbox_ai_consent"):
+        raise HTTPException(
+            status_code=403,
+            detail="Mailbox authorization/consent is not active for this live account.",
+        )
 
     claimed = db.claim_pending_action_for_execution(action_id)
     if not claimed:
