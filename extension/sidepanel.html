@@ -1,0 +1,191 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MILO — AI Browser Companion</title>
+  <link rel="stylesheet" href="sidepanel.css" />
+</head>
+<body>
+  <div class="milo-app">
+    <!-- Top Header -->
+    <header class="milo-header">
+      <div class="brand">
+        <div class="brand-orb" aria-hidden="true">
+          <span class="orb-core"></span>
+        </div>
+        <div class="brand-text">
+          <div class="brand-title">MILO <span class="badge-edition">HACKATHON</span></div>
+          <div class="status-row">
+            <span id="statusBackend" class="pill pill-muted" title="Local Backend Status">● Connecting</span>
+            <span id="statusMail" class="pill pill-muted" title="Gmail / Demo Mode">Mail: —</span>
+          </div>
+        </div>
+      </div>
+      <div class="header-actions">
+        <button id="btnHistory" class="icon-btn" title="Conversation History" aria-label="Conversation History">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l3 2"/></svg>
+        </button>
+        <button id="btnNewChat" class="icon-btn" title="New Chat" aria-label="New Chat">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14M5 12h14"/></svg>
+        </button>
+        <button id="btnSettings" class="icon-btn" title="Settings & Connections" aria-label="Settings">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.77 1.02 1.41 1.11H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+        </button>
+      </div>
+    </header>
+
+    <!-- Page Lens Context Bar -->
+    <section class="lens-bar" aria-label="Page Lens Controls">
+      <div class="lens-info">
+        <span id="lensDot" class="lens-dot"></span>
+        <div class="lens-meta">
+          <div id="lensTitle" class="lens-title">No page captured</div>
+          <div id="lensSubtitle" class="lens-subtitle">Click Capture Page to ground MILO in the active tab</div>
+        </div>
+      </div>
+      <div class="lens-actions">
+        <button id="btnCapturePage" class="btn-chip btn-chip-teal" title="Capture current tab text & context">
+          Capture Page
+        </button>
+        <button id="btnClearPage" class="btn-chip btn-chip-ghost hidden" title="Detach page context">
+          Detach
+        </button>
+        <button id="btnScreenshot" class="btn-chip btn-chip-ghost" title="Attach tab screenshot (requires vision model or discloses text-only)">
+          Shot
+        </button>
+      </div>
+    </section>
+
+    <!-- Dynamic Permission / Offline Banner -->
+    <div id="bannerAlert" class="banner-alert hidden">
+      <div id="bannerText" class="banner-text"></div>
+      <div id="bannerActions" class="banner-actions"></div>
+    </div>
+
+    <!-- Main Chat Feed -->
+    <main id="chatFeed" class="chat-feed">
+      <div id="emptyState" class="empty-state">
+        <div class="hero-badge">AI BROWSER COMPANION</div>
+        <h1>Ask in English, हिंदी, or Hinglish.</h1>
+        <p class="hero-sub">
+          MILO connects your live browser context, official Gmail tools, and bounded web search — grounded in evidence and confirmed before action.
+        </p>
+        <div class="quick-grid">
+          <button class="quick-card" data-prompt="Check my important emails, deadlines, and action items.">
+            <span class="qc-tag">MILO MAIL</span>
+            <span class="qc-text">Important emails & deadlines</span>
+          </button>
+          <button class="quick-card" data-prompt="Explain this page or job role, list required skills, and suggest interview prep." data-capture="true">
+            <span class="qc-tag">MILO LENS</span>
+            <span class="qc-text">Analyze active page / job role</span>
+          </button>
+          <button class="quick-card" data-prompt="Amazon par ₹1500 ke andar best power bank find karo.">
+            <span class="qc-tag">NAVIGATOR</span>
+            <span class="qc-text">₹1500 ke andar power bank (Hinglish)</span>
+          </button>
+          <button class="quick-card" data-prompt="Read this job page, extract key skills, build a 7-day prep plan, and draft a tailored application email." data-capture="true">
+            <span class="qc-tag">WORKFLOW</span>
+            <span class="qc-text">Job → Skills → Prep → Email Draft</span>
+          </button>
+        </div>
+      </div>
+    </main>
+
+    <!-- Contextual Follow-up Suggestions -->
+    <div id="suggestionStrip" class="suggestion-strip hidden"></div>
+
+    <!-- Compact Composer -->
+    <footer class="composer-wrap">
+      <div id="attachmentChips" class="attachment-chips hidden"></div>
+      <div class="composer-box">
+        <textarea
+          id="chatInput"
+          rows="1"
+          placeholder="Ask MILO anything (English / Hindi / Hinglish)..."
+          aria-label="Message MILO"
+        ></textarea>
+        <div class="composer-bottom">
+          <div class="composer-left">
+            <select id="langSelect" class="mini-select" title="Response Language">
+              <option value="auto">Lang: Auto</option>
+              <option value="en">English</option>
+              <option value="hinglish">Hinglish</option>
+              <option value="hi">हिंदी</option>
+            </select>
+            <label class="lens-toggle" title="Auto-include captured page context with messages">
+              <input type="checkbox" id="chkAutoLens" checked />
+              <span>Use Lens</span>
+            </label>
+          </div>
+          <button id="btnSend" class="send-btn" title="Send (Enter)">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M22 2L11 13"/><path d="M22 2l-7 20-4-9-9-4 20-7z"/></svg>
+          </button>
+        </div>
+      </div>
+    </footer>
+
+    <!-- History Drawer -->
+    <aside id="drawerHistory" class="drawer hidden" aria-label="Conversation History">
+      <div class="drawer-head">
+        <h2>Conversations</h2>
+        <button class="icon-btn close-drawer" data-target="drawerHistory" aria-label="Close">✕</button>
+      </div>
+      <div id="historyList" class="drawer-body"></div>
+    </aside>
+
+    <!-- Settings Drawer -->
+    <aside id="drawerSettings" class="drawer hidden" aria-label="Settings and Connections">
+      <div class="drawer-head">
+        <h2>MILO Setup & Status</h2>
+        <button class="icon-btn close-drawer" data-target="drawerSettings" aria-label="Close">✕</button>
+      </div>
+      <div class="drawer-body settings-body">
+        <div class="setting-card">
+          <h3>Local Backend (127.0.0.1:8788)</h3>
+          <p id="setBackendNote" class="muted">Checking connection...</p>
+          <div class="row-gap">
+            <input id="inpManualToken" type="password" class="input-field" placeholder="Optional manual X-MILO-Token" />
+            <button id="btnPairBackend" class="btn-teal-sm">Pair Backend</button>
+          </div>
+        </div>
+
+        <div class="setting-card">
+          <h3>AI Provider & Model</h3>
+          <p id="setAiNote" class="muted">Checking provider...</p>
+          <label class="field-label">Active Model</label>
+          <select id="selModel" class="input-field">
+            <option value="openai/gpt-oss-120b">openai/gpt-oss-120b (Groq Primary)</option>
+            <option value="qwen/qwen3.8-27b">qwen/qwen3.8-27b (Groq Fast)</option>
+            <option value="openai/gpt-oss-20b">openai/gpt-oss-20b (Groq Compact)</option>
+          </select>
+          <label class="field-label">Update Local GROQ_API_KEY (stored in .env only)</label>
+          <div class="row-gap">
+            <input id="inpGroqKey" type="password" class="input-field" placeholder="gsk_... (never exposed to UI)" />
+            <button id="btnSaveGroqKey" class="btn-teal-sm">Save Key</button>
+          </div>
+        </div>
+
+        <div class="setting-card">
+          <h3>MILO Mail (Official Gmail OAuth 2.0)</h3>
+          <p id="setGmailNote" class="muted">Checking Gmail status...</p>
+          <div class="row-gap">
+            <button id="btnGmailConnect" class="btn-teal-sm">Connect Gmail</button>
+            <button id="btnGmailDisconnect" class="btn-ghost-sm hidden">Disconnect</button>
+          </div>
+          <label class="checkbox-row">
+            <input type="checkbox" id="chkMailboxConsent" />
+            <span>Allow MILO to send live mailbox content to the configured AI provider</span>
+          </label>
+          <label class="checkbox-row">
+            <input type="checkbox" id="chkDemoMode" />
+            <span>Enable clearly labeled Demo Mode when Gmail is disconnected</span>
+          </label>
+        </div>
+      </div>
+    </aside>
+  </div>
+
+  <script src="sidepanel.js"></script>
+</body>
+</html>

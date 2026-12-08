@@ -1,0 +1,1022 @@
+// MILO Hackathon Edition — Chrome Side Panel Controller
+
+const BACKEND_BASE = "http://127.0.0.1:8788";
+
+const state = {
+  apiToken: null,
+  conversationId: null,
+  backendOnline: false,
+  config: null,
+  capturedPage: null,
+  screenshotAttached: false,
+  streaming: false,
+  pendingOriginPattern: null
+};
+
+// DOM References
+const el = {
+  statusBackend: document.getElementById("statusBackend"),
+  statusMail: document.getElementById("statusMail"),
+  lensDot: document.getElementById("lensDot"),
+  lensTitle: document.getElementById("lensTitle"),
+  lensSubtitle: document.getElementById("lensSubtitle"),
+  btnCapturePage: document.getElementById("btnCapturePage"),
+  btnClearPage: document.getElementById("btnClearPage"),
+  btnScreenshot: document.getElementById("btnScreenshot"),
+  bannerAlert: document.getElementById("bannerAlert"),
+  bannerText: document.getElementById("bannerText"),
+  bannerActions: document.getElementById("bannerActions"),
+  chatFeed: document.getElementById("chatFeed"),
+  emptyState: document.getElementById("emptyState"),
+  suggestionStrip: document.getElementById("suggestionStrip"),
+  attachmentChips: document.getElementById("attachmentChips"),
+  chatInput: document.getElementById("chatInput"),
+  langSelect: document.getElementById("langSelect"),
+  chkAutoLens: document.getElementById("chkAutoLens"),
+  btnSend: document.getElementById("btnSend"),
+  btnHistory: document.getElementById("btnHistory"),
+  btnNewChat: document.getElementById("btnNewChat"),
+  btnSettings: document.getElementById("btnSettings"),
+  drawerHistory: document.getElementById("drawerHistory"),
+  drawerSettings: document.getElementById("drawerSettings"),
+  historyList: document.getElementById("historyList"),
+  setBackendNote: document.getElementById("setBackendNote"),
+  setAiNote: document.getElementById("setAiNote"),
+  setGmailNote: document.getElementById("setGmailNote"),
+  inpManualToken: document.getElementById("inpManualToken"),
+  btnPairBackend: document.getElementById("btnPairBackend"),
+  selModel: document.getElementById("selModel"),
+  inpGroqKey: document.getElementById("inpGroqKey"),
+  btnSaveGroqKey: document.getElementById("btnSaveGroqKey"),
+  btnGmailConnect: document.getElementById("btnGmailConnect"),
+  btnGmailDisconnect: document.getElementById("btnGmailDisconnect"),
+  chkMailboxConsent: document.getElementById("chkMailboxConsent"),
+  chkDemoMode: document.getElementById("chkDemoMode")
+};
+
+function escapeHtml(str) {
+  return String(str ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+// Safe markdown-lite formatter (escapes all HTML first)
+function formatMarkdown(raw) {
+  const escaped = escapeHtml(raw || "");
+  const codeBlocks = [];
+  let text = escaped.replace(/```([\s\S]*?)```/g, (_m, code) => {
+    const idx = codeBlocks.length;
+    codeBlocks.push(`<pre><code>${code.trim()}</code></pre>`);
+    return `@@CODEBLOCK_${idx}@@`;
+  });
+
+  text = text.replace(/`([^`]+)`/g, "<code>$1</code>");
+  text = text.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+  text = text.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
+  text = text.replace(/(^|[\s(>])(https?:\/\/[^\s<)]+)/g, '$1<a href="$2" target="_blank" rel="noopener noreferrer">$2</a>');
+
+  const lines = text.split("\n");
+  const htmlParts = [];
+  let inList = false;
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (/^[-*]\s+/.test(trimmed)) {
+      if (!inList) {
+        htmlParts.push("<ul>");
+        inList = true;
+      }
+      htmlParts.push(`<li>${trimmed.replace(/^[-*]\s+/, "")}</li>`);
+    } else {
+      if (inList) {
+        htmlParts.push("</ul>");
+        inList = false;
+      }
+      if (trimmed) {
+        htmlParts.push(`<p>${line}</p>`);
+      }
+    }
+  }
+  if (inList) htmlParts.push("</ul>");
+
+  let joined = htmlParts.join("");
+  codeBlocks.forEach((block, idx) => {
+    joined = joined.replace(`@@CODEBLOCK_${idx}@@`, block);
+  });
+  return joined || "<p></p>";
+}
+
+function showBanner(text, buttons = [], isError = false) {
+  el.bannerText.textContent = text;
+  el.bannerAlert.classList.toggle("error", isError);
+  el.bannerActions.innerHTML = "";
+  buttons.forEach((b) => {
+    const btn = document.createElement("button");
+    btn.className = b.primary ? "btn-teal-sm" : "btn-ghost-sm";
+    btn.textContent = b.label;
+    btn.addEventListener("click", b.onClick);
+    el.bannerActions.appendChild(btn);
+  });
+  el.bannerAlert.classList.remove("hidden");
+}
+
+function hideBanner() {
+  el.bannerAlert.classList.add("hidden");
+  el.bannerActions.innerHTML = "";
+}
+
+// Backend Auth & API Helper
+async function getStoredToken() {
+  const data = await chrome.storage.local.get(["milo_api_token"]);
+  return data.milo_api_token || null;
+}
+
+async function setStoredToken(token) {
+  state.apiToken = token;
+  await chrome.storage.local.set({ milo_api_token: token });
+}
+
+async function pairWithBackend(manualToken = null) {
+  const resp = await fetch(`${BACKEND_BASE}/api/v1/auth/pair`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ manual_token: manualToken || null })
+  });
+  if (!resp.ok) {
+    const err = await resp.json().catch(() => ({}));
+    throw new Error(err.detail || `Pairing failed (${resp.status})`);
+  }
+  const data = await resp.json();
+  await setStoredToken(data.api_token);
+  return data.api_token;
+}
+
+async function apiFetch(path, options = {}, retryAuth = true) {
+  if (!state.apiToken) {
+    state.apiToken = await getStoredToken();
+  }
+  if (!state.apiToken) {
+    await pairWithBackend();
+  }
+  const headers = {
+    ...(options.headers || {}),
+    "X-MILO-Token": state.apiToken
+  };
+  const resp = await fetch(`${BACKEND_BASE}${path}`, { ...options, headers });
+  if (resp.status === 401 && retryAuth) {
+    await pairWithBackend();
+    return apiFetch(path, options, false);
+  }
+  return resp;
+}
+
+async function refreshBackendStatus() {
+  try {
+    const healthResp = await fetch(`${BACKEND_BASE}/health`);
+    if (!healthResp.ok) throw new Error("Backend unhealthy");
+    state.backendOnline = true;
+    el.statusBackend.textContent = "● Online";
+    el.statusBackend.className = "pill pill-ok";
+
+    const cfgResp = await apiFetch("/api/v1/config/status");
+    if (!cfgResp.ok) throw new Error("Could not read config status");
+    const cfg = await cfgResp.json();
+    state.config = cfg;
+
+    // Update Mail Pill
+    const gmail = cfg.gmail || {};
+    if (gmail.connected) {
+      el.statusMail.textContent = `Mail: ${gmail.email}`;
+      el.statusMail.className = "pill pill-ok";
+    } else if (gmail.demo_mode) {
+      el.statusMail.textContent = "Mail: DEMO DATA";
+      el.statusMail.className = "pill pill-demo";
+    } else {
+      el.statusMail.textContent = "Mail: Disconnected";
+      el.statusMail.className = "pill pill-muted";
+    }
+
+    // Update Settings Drawer
+    el.setBackendNote.textContent = `Connected & authenticated on ${BACKEND_BASE}`;
+    const ai = cfg.ai || {};
+    el.setAiNote.textContent = ai.configured
+      ? `${ai.status_note} | Vision: ${ai.supports_vision ? ai.vision_model : "Text-only"}`
+      : "GROQ_API_KEY missing. Enter it below to activate AI responses.";
+    if (ai.default_model) {
+      el.selModel.value = ai.default_model;
+    }
+
+    el.setGmailNote.textContent = gmail.connected
+      ? `Connected as ${gmail.email}`
+      : gmail.setup_required
+        ? gmail.setup_required
+        : "OAuth configured — click Connect Gmail to authorize your test mailbox.";
+
+    el.btnGmailConnect.classList.toggle("hidden", Boolean(gmail.connected));
+    el.btnGmailDisconnect.classList.toggle("hidden", !gmail.connected);
+    el.chkMailboxConsent.checked = Boolean(cfg.preferences?.mailbox_ai_consent);
+    el.chkDemoMode.checked = Boolean(cfg.preferences?.demo_mode);
+    if (cfg.preferences?.preferred_language) {
+      el.langSelect.value = cfg.preferences.preferred_language;
+    }
+
+    hideBanner();
+  } catch (err) {
+    state.backendOnline = false;
+    el.statusBackend.textContent = "● Offline";
+    el.statusBackend.className = "pill pill-err";
+    el.setBackendNote.textContent = `Offline: ${err.message}`;
+    showBanner(
+      "Local MILO backend (127.0.0.1:8788) is offline. Run start_milo.bat and retry.",
+      [{ label: "Retry", primary: true, onClick: refreshBackendStatus }],
+      true
+    );
+  }
+}
+
+// Page Lens & Permission Management
+function updateLensUI() {
+  if (state.capturedPage) {
+    el.lensDot.className = "lens-dot active";
+    el.lensTitle.textContent = state.capturedPage.title || "Captured Page";
+    el.lensSubtitle.textContent = `${state.capturedPage.url} (${state.capturedPage.visibleText?.length || 0} chars)`;
+    el.btnClearPage.classList.remove("hidden");
+  } else {
+    el.lensDot.className = "lens-dot";
+    el.lensTitle.textContent = "No page captured";
+    el.lensSubtitle.textContent = "Click Capture Page to ground MILO in the active tab";
+    el.btnClearPage.classList.add("hidden");
+  }
+  renderAttachmentChips();
+}
+
+function renderAttachmentChips() {
+  const chips = [];
+  if (state.capturedPage && el.chkAutoLens.checked) {
+    chips.push({
+      label: `Lens: ${(state.capturedPage.title || "Page").slice(0, 28)}`,
+      onRemove: () => {
+        state.capturedPage = null;
+        updateLensUI();
+      }
+    });
+  }
+  if (state.screenshotAttached) {
+    chips.push({
+      label: "Screenshot attached (text-only disclosure)",
+      onRemove: () => {
+        state.screenshotAttached = false;
+        renderAttachmentChips();
+      }
+    });
+  }
+  el.attachmentChips.innerHTML = "";
+  el.attachmentChips.classList.toggle("hidden", chips.length === 0);
+  chips.forEach((c) => {
+    const span = document.createElement("span");
+    span.className = "attach-chip";
+    span.innerHTML = `<span>${escapeHtml(c.label)}</span>`;
+    const x = document.createElement("button");
+    x.className = "icon-btn";
+    x.style.width = "16px";
+    x.style.height = "16px";
+    x.textContent = "✕";
+    x.addEventListener("click", c.onRemove);
+    span.appendChild(x);
+    el.attachmentChips.appendChild(span);
+  });
+}
+
+async function captureActivePage() {
+  const resp = await chrome.runtime.sendMessage({ type: "CAPTURE_ACTIVE_TAB" });
+  if (resp?.ok) {
+    state.capturedPage = resp.page;
+    state.pendingOriginPattern = null;
+    updateLensUI();
+    hideBanner();
+    return true;
+  }
+
+  if (resp?.reason === "restricted_page") {
+    el.lensDot.className = "lens-dot warn";
+    el.lensTitle.textContent = "Restricted browser page";
+    el.lensSubtitle.textContent = resp.message;
+    showBanner(resp.message, [{ label: "Dismiss", primary: false, onClick: hideBanner }]);
+    return false;
+  }
+
+  if (resp?.reason === "permission_needed") {
+    el.lensDot.className = "lens-dot warn";
+    el.lensTitle.textContent = "Page access needed";
+    el.lensSubtitle.textContent = resp.title || resp.url || "Grant access to read this tab";
+    state.pendingOriginPattern = resp.originPattern || null;
+    const buttons = [];
+    if (resp.originPattern) {
+      buttons.push({
+        label: "Grant Access to This Site",
+        primary: true,
+        onClick: async () => {
+          const granted = await chrome.permissions.request({ origins: [resp.originPattern] });
+          if (granted) {
+            await captureActivePage();
+          }
+        }
+      });
+    }
+    buttons.push({ label: "Dismiss", primary: false, onClick: hideBanner });
+    showBanner(resp.message, buttons);
+    return false;
+  }
+
+  showBanner(resp?.message || "Could not capture active tab.", [{ label: "Dismiss", primary: false, onClick: hideBanner }]);
+  return false;
+}
+
+async function attachScreenshot() {
+  const resp = await chrome.runtime.sendMessage({ type: "CAPTURE_SCREENSHOT" });
+  if (!resp?.ok) {
+    showBanner(resp?.message || "Screenshot unavailable.", [{ label: "Dismiss", primary: false, onClick: hideBanner }]);
+    return;
+  }
+  state.screenshotAttached = true;
+  renderAttachmentChips();
+  const supportsVision = Boolean(state.config?.ai?.supports_vision);
+  if (!supportsVision) {
+    showBanner(
+      "Screenshot captured, but the active Groq model is text-only. MILO will disclose this honestly and rely on captured DOM text instead of claiming visual inspection.",
+      [{ label: "OK", primary: false, onClick: hideBanner }]
+    );
+  }
+}
+
+// Listen for tab switching / navigation from background.js
+chrome.runtime.onMessage.addListener((msg) => {
+  if (msg.type === "TAB_CHANGED") {
+    if (state.capturedPage && msg.tab?.url && msg.tab.url !== state.capturedPage.url) {
+      el.lensDot.className = "lens-dot warn";
+      el.lensTitle.textContent = `Switched to: ${msg.tab.title || "New Tab"}`;
+      el.lensSubtitle.textContent = "Previous capture detached — click Capture Page to inspect this tab";
+      state.capturedPage = null;
+      renderAttachmentChips();
+    }
+  }
+});
+
+// Chat Rendering & Inline Action Cards
+function scrollToBottom() {
+  el.chatFeed.scrollTop = el.chatFeed.scrollHeight;
+}
+
+function appendUserMessage(text) {
+  el.emptyState.classList.add("hidden");
+  const div = document.createElement("div");
+  div.className = "msg msg-user";
+  div.textContent = text;
+  el.chatFeed.appendChild(div);
+  scrollToBottom();
+}
+
+function createAssistantTurnContainer() {
+  el.emptyState.classList.add("hidden");
+  const wrap = document.createElement("div");
+  wrap.className = "msg";
+
+  const bubble = document.createElement("div");
+  bubble.className = "msg-assistant";
+
+  const progressStrip = document.createElement("div");
+  progressStrip.className = "progress-strip";
+
+  const contentDiv = document.createElement("div");
+  contentDiv.className = "msg-content";
+  contentDiv.innerHTML = "<p class='muted'>Thinking...</p>";
+
+  const sourcesDiv = document.createElement("div");
+  sourcesDiv.className = "sources-row hidden";
+
+  bubble.appendChild(progressStrip);
+  bubble.appendChild(contentDiv);
+  bubble.appendChild(sourcesDiv);
+  wrap.appendChild(bubble);
+
+  const cardsContainer = document.createElement("div");
+  cardsContainer.style.display = "flex";
+  cardsContainer.style.flexDirection = "column";
+  cardsContainer.style.gap = "8px";
+  wrap.appendChild(cardsContainer);
+
+  el.chatFeed.appendChild(wrap);
+  scrollToBottom();
+  return { wrap, progressStrip, contentDiv, sourcesDiv, cardsContainer };
+}
+
+function addOrUpdateStepPill(strip, key, label, status) {
+  let pill = strip.querySelector(`[data-step="${CSS.escape(key)}"]`);
+  if (!pill) {
+    pill = document.createElement("span");
+    pill.className = "step-pill";
+    pill.dataset.step = key;
+    strip.appendChild(pill);
+  }
+  pill.className = `step-pill ${status}`;
+  pill.textContent = label;
+}
+
+function renderActionCard(container, card) {
+  const div = document.createElement("div");
+  div.className = "action-card";
+
+  if (card.type === "email_confirm") {
+    const badgeClass = card.is_demo ? "demo" : "card-badge";
+    const badgeText = card.is_demo ? "DEMO DATA" : "LIVE GMAIL";
+    div.innerHTML = `
+      <div class="card-head">
+        <span class="card-title">${card.draft_saved ? "Draft Saved — Review & Send" : "Confirm Email Before Sending"}</span>
+        <span class="card-badge ${badgeClass}">${badgeText}</span>
+      </div>
+      <label class="field-label">To</label>
+      <input class="input-field fld-to" value="${escapeHtml(card.to)}" />
+      <label class="field-label">Subject</label>
+      <input class="input-field fld-sub" value="${escapeHtml(card.subject)}" />
+      <label class="field-label">Message Body</label>
+      <textarea class="textarea-field fld-body">${escapeHtml(card.body)}</textarea>
+      <div class="card-actions">
+        <button class="btn-teal-sm btn-confirm-send">Confirm & Send</button>
+        <button class="btn-ghost-sm btn-save-draft">Save Draft</button>
+        <button class="btn-ghost-sm btn-cancel-act">Cancel</button>
+      </div>
+      <div class="muted card-result hidden"></div>
+    `;
+
+    const btnSend = div.querySelector(".btn-confirm-send");
+    const btnDraft = div.querySelector(".btn-save-draft");
+    const btnCancel = div.querySelector(".btn-cancel-act");
+    const resultEl = div.querySelector(".card-result");
+    const fldTo = div.querySelector(".fld-to");
+    const fldSub = div.querySelector(".fld-sub");
+    const fldBody = div.querySelector(".fld-body");
+
+    btnSend.addEventListener("click", async () => {
+      btnSend.disabled = true;
+      btnDraft.disabled = true;
+      btnCancel.disabled = true;
+      btnSend.textContent = "Sending...";
+      try {
+        const resp = await apiFetch(`/api/v1/actions/${card.action_id}/confirm`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            to: fldTo.value,
+            subject: fldSub.value,
+            body: fldBody.value,
+            save_as_draft_only: false
+          })
+        });
+        const data = await resp.json();
+        if (!resp.ok) throw new Error(data.detail || "Send failed");
+        const badge = div.querySelector(".card-badge");
+        badge.className = "card-badge verified";
+        badge.textContent = data.result?.is_demo ? "DEMO SENT" : "VERIFIED SENT";
+        resultEl.textContent = data.result?.is_demo
+          ? `Demo simulation complete (ID: ${data.result?.sent?.id}). No real email was sent.`
+          : `Verified sent via Gmail API (ID: ${data.result?.sent?.id}, Thread: ${data.result?.sent?.threadId}).`;
+        resultEl.classList.remove("hidden");
+        div.querySelector(".card-actions").classList.add("hidden");
+      } catch (err) {
+        btnSend.disabled = false;
+        btnDraft.disabled = false;
+        btnCancel.disabled = false;
+        btnSend.textContent = "Confirm & Send";
+        resultEl.textContent = `Error: ${err.message}`;
+        resultEl.classList.remove("hidden");
+      }
+    });
+
+    btnDraft.addEventListener("click", async () => {
+      btnDraft.disabled = true;
+      try {
+        const resp = await apiFetch(`/api/v1/actions/${card.action_id}/confirm`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            to: fldTo.value,
+            subject: fldSub.value,
+            body: fldBody.value,
+            save_as_draft_only: true
+          })
+        });
+        const data = await resp.json();
+        if (!resp.ok) throw new Error(data.detail || "Draft save failed");
+        resultEl.textContent = `Draft saved (${data.result?.draft?.draftId}). You can still edit and send above.`;
+        resultEl.classList.remove("hidden");
+      } catch (err) {
+        resultEl.textContent = `Error: ${err.message}`;
+        resultEl.classList.remove("hidden");
+      } finally {
+        btnDraft.disabled = false;
+      }
+    });
+
+    btnCancel.addEventListener("click", async () => {
+      await apiFetch(`/api/v1/actions/${card.action_id}/cancel`, { method: "POST" }).catch(() => {});
+      div.querySelector(".card-actions").classList.add("hidden");
+      resultEl.textContent = "Cancelled — email was not sent.";
+      resultEl.classList.remove("hidden");
+    });
+  } else if (card.type === "email_list") {
+    const badgeClass = card.is_demo ? "demo" : "card-badge";
+    div.innerHTML = `
+      <div class="card-head">
+        <span class="card-title">Mailbox Results (${card.items?.length || 0})</span>
+        <span class="card-badge ${badgeClass}">${card.is_demo ? "DEMO DATA" : "LIVE GMAIL"}</span>
+      </div>
+    `;
+    (card.items || []).forEach((item) => {
+      const row = document.createElement("div");
+      row.className = "email-row";
+      row.innerHTML = `
+        <div class="email-row-sub">${item.unread ? "● " : ""}${escapeHtml(item.subject)}</div>
+        <div class="email-row-meta">${escapeHtml(item.from)} · ${escapeHtml((item.snippet || "").slice(0, 90))}</div>
+        <div class="card-actions" style="margin-top:4px;">
+          <button class="btn-ghost-sm btn-sum">Summarize & Deadlines</button>
+          <button class="btn-ghost-sm btn-rep">Draft Reply</button>
+        </div>
+      `;
+      row.querySelector(".btn-sum").addEventListener("click", () => {
+        sendMessage(`Read thread ${item.threadId} and extract key points, deadlines, and action items.`);
+      });
+      row.querySelector(".btn-rep").addEventListener("click", () => {
+        sendMessage(`Read thread ${item.threadId} and draft a polite, clear reply for my confirmation.`);
+      });
+      div.appendChild(row);
+    });
+  } else if (card.type === "label_confirm") {
+    div.innerHTML = `
+      <div class="card-head">
+        <span class="card-title">Confirm Label / Archive Change</span>
+        <span class="card-badge ${card.is_demo ? "demo" : ""}">${card.is_demo ? "DEMO DATA" : "LIVE GMAIL"}</span>
+      </div>
+      <div class="muted">${escapeHtml(card.reason)} (ID: ${escapeHtml(card.message_or_thread_id)})</div>
+      <div class="muted">Add: ${escapeHtml((card.add_labels || []).join(", ") || "none")} | Remove: ${escapeHtml((card.remove_labels || []).join(", ") || "none")}</div>
+      <div class="card-actions">
+        <button class="btn-teal-sm btn-apply">Apply Change</button>
+        <button class="btn-ghost-sm btn-cancel">Cancel</button>
+      </div>
+      <div class="muted card-result hidden"></div>
+    `;
+    const btnApply = div.querySelector(".btn-apply");
+    const btnCancel = div.querySelector(".btn-cancel");
+    const resultEl = div.querySelector(".card-result");
+    btnApply.addEventListener("click", async () => {
+      btnApply.disabled = true;
+      try {
+        const resp = await apiFetch(`/api/v1/actions/${card.action_id}/confirm`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({})
+        });
+        const data = await resp.json();
+        if (!resp.ok) throw new Error(data.detail || "Label change failed");
+        resultEl.textContent = "Verified label update applied.";
+        resultEl.classList.remove("hidden");
+        div.querySelector(".card-actions").classList.add("hidden");
+      } catch (err) {
+        btnApply.disabled = false;
+        resultEl.textContent = `Error: ${err.message}`;
+        resultEl.classList.remove("hidden");
+      }
+    });
+    btnCancel.addEventListener("click", async () => {
+      await apiFetch(`/api/v1/actions/${card.action_id}/cancel`, { method: "POST" }).catch(() => {});
+      div.querySelector(".card-actions").classList.add("hidden");
+      resultEl.textContent = "Cancelled.";
+      resultEl.classList.remove("hidden");
+    });
+  } else if (card.type === "navigator_open") {
+    div.innerHTML = `
+      <div class="card-head">
+        <span class="card-title">MILO Navigator — ${escapeHtml(card.site_name)}</span>
+        <span class="card-badge">${card.max_budget ? `Budget ≤ ${escapeHtml(card.currency)} ${escapeHtml(card.max_budget)}` : "Approved Site"}</span>
+      </div>
+      <div class="muted">${escapeHtml(card.note)}</div>
+      <div class="card-actions">
+        <button class="btn-teal-sm btn-open-tab">Open Search Tab</button>
+        <button class="btn-ghost-sm btn-cap-compare">Capture & Compare Results</button>
+      </div>
+      <div class="muted card-result hidden"></div>
+    `;
+    const resEl = div.querySelector(".card-result");
+    div.querySelector(".btn-open-tab").addEventListener("click", async () => {
+      const r = await chrome.runtime.sendMessage({ type: "OPEN_APPROVED_TAB", url: card.url });
+      if (!r?.ok) {
+        resEl.textContent = r?.message || "Could not open tab.";
+        resEl.classList.remove("hidden");
+      } else {
+        resEl.textContent = "Opened approved search tab. Once loaded, click 'Capture & Compare Results'.";
+        resEl.classList.remove("hidden");
+      }
+    });
+    div.querySelector(".btn-cap-compare").addEventListener("click", async () => {
+      const ok = await captureActivePage();
+      if (ok) {
+        sendMessage(
+          `Compare the observed items on this ${card.site_name} page` +
+            (card.max_budget ? ` within budget ${card.currency} ${card.max_budget}` : "") +
+            ", highlight trade-offs, and include source links."
+        );
+      }
+    });
+  } else if (card.type === "comparison_table") {
+    const rowsHtml = (card.items || [])
+      .map(
+        (it) => `
+        <tr>
+          <td><a href="${escapeHtml(it.url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(it.title.slice(0, 52))}</a></td>
+          <td>${escapeHtml(it.price)}</td>
+          <td>${escapeHtml(it.rating)}</td>
+        </tr>`
+      )
+      .join("");
+    div.innerHTML = `
+      <div class="card-head">
+        <span class="card-title">Observed Page Comparison (${card.observed_count || 0})</span>
+        <span class="card-badge">GROUNDED DOM</span>
+      </div>
+      <table class="comp-table">
+        <thead><tr><th>Item</th><th>Price</th><th>Rating</th></tr></thead>
+        <tbody>${rowsHtml}</tbody>
+      </table>
+      <div class="muted">${escapeHtml(card.disclaimer)}</div>
+    `;
+  } else if (card.type === "consent_required") {
+    div.innerHTML = `
+      <div class="card-head">
+        <span class="card-title">${escapeHtml(card.title)}</span>
+        <span class="card-badge demo">PRIVACY GUARD</span>
+      </div>
+      <div class="muted">${escapeHtml(card.description)}</div>
+      <div class="card-actions">
+        <button class="btn-teal-sm btn-allow">Allow AI Mailbox Access</button>
+      </div>
+    `;
+    div.querySelector(".btn-allow").addEventListener("click", async () => {
+      await apiFetch("/api/v1/config/preferences", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ mailbox_ai_consent: true })
+      });
+      await refreshBackendStatus();
+      div.querySelector(".card-actions").innerHTML = "<span class='card-badge verified'>Consent Granted — Retry your request</span>";
+    });
+  }
+
+  container.appendChild(div);
+  scrollToBottom();
+}
+
+function renderSuggestions(items) {
+  el.suggestionStrip.innerHTML = "";
+  if (!items || items.length === 0) {
+    el.suggestionStrip.classList.add("hidden");
+    return;
+  }
+  el.suggestionStrip.classList.remove("hidden");
+  items.forEach((text) => {
+    const btn = document.createElement("button");
+    btn.className = "suggestion-pill";
+    btn.textContent = text;
+    btn.addEventListener("click", () => sendMessage(text));
+    el.suggestionStrip.appendChild(btn);
+  });
+}
+
+// Streaming Send Flow
+async function sendMessage(overrideText = null) {
+  if (state.streaming) return;
+  const text = (overrideText !== null ? overrideText : el.chatInput.value).trim();
+  if (!text) return;
+
+  if (overrideText === null) {
+    el.chatInput.value = "";
+    el.chatInput.style.height = "auto";
+  }
+
+  appendUserMessage(text);
+  const turn = createAssistantTurnContainer();
+  state.streaming = true;
+  el.btnSend.disabled = true;
+
+  let accumulatedText = "";
+  try {
+    const payload = {
+      conversation_id: state.conversationId,
+      message: text,
+      language_pref: el.langSelect.value,
+      page_context: el.chkAutoLens.checked ? state.capturedPage : null,
+      screenshot_attached: state.screenshotAttached,
+      model_override: el.selModel.value
+    };
+
+    const resp = await apiFetch("/api/v1/chat/stream", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload)
+    });
+
+    if (!resp.ok || !resp.body) {
+      const errData = await resp.json().catch(() => ({}));
+      throw new Error(errData.detail || `Backend returned ${resp.status}`);
+    }
+
+    const reader = resp.body.getReader();
+    const decoder = new TextDecoder("utf-8");
+    let buffer = "";
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+
+      const frames = buffer.split("\n\n");
+      buffer = frames.pop() || "";
+      for (const frame of frames) {
+        const lines = frame.split("\n");
+        let eventName = "message";
+        let dataRaw = "";
+        for (const l of lines) {
+          if (l.startsWith("event:")) eventName = l.slice(6).trim();
+          else if (l.startsWith("data:")) dataRaw += l.slice(5).trim();
+        }
+        if (!dataRaw) continue;
+        let data;
+        try {
+          data = JSON.parse(dataRaw);
+        } catch {
+          continue;
+        }
+
+        if (eventName === "session") {
+          state.conversationId = data.conversation_id;
+        } else if (eventName === "status") {
+          addOrUpdateStepPill(turn.progressStrip, data.stage || "status", data.label, "running");
+        } else if (eventName === "tool_start") {
+          addOrUpdateStepPill(turn.progressStrip, data.id, `⚙ ${data.name}`, "running");
+        } else if (eventName === "tool_result") {
+          addOrUpdateStepPill(
+            turn.progressStrip,
+            data.id,
+            `${data.ok ? "✓" : "!"} ${data.summary || data.name}`,
+            data.ok ? "done" : "running"
+          );
+        } else if (eventName === "delta") {
+          accumulatedText += data.text || "";
+          turn.contentDiv.innerHTML = formatMarkdown(accumulatedText);
+          scrollToBottom();
+        } else if (eventName === "card") {
+          renderActionCard(turn.cardsContainer, data);
+        } else if (eventName === "suggestions") {
+          renderSuggestions(data.items || []);
+        } else if (eventName === "error") {
+          turn.contentDiv.innerHTML = `<p style="color:var(--red);"><strong>Error:</strong> ${escapeHtml(data.message)}</p>`;
+        } else if (eventName === "done") {
+          addOrUpdateStepPill(turn.progressStrip, "thinking", `✓ ${data.model_used || "Done"}`, "done");
+          const sources = data.sources || [];
+          if (sources.length > 0) {
+            turn.sourcesDiv.classList.remove("hidden");
+            turn.sourcesDiv.innerHTML = "<span class='muted'>Sources:</span>";
+            sources.forEach((s) => {
+              const a = document.createElement("a");
+              a.className = "source-link";
+              a.href = s.url;
+              a.target = "_blank";
+              a.rel = "noopener noreferrer";
+              a.textContent = s.title || s.url;
+              turn.sourcesDiv.appendChild(a);
+            });
+          }
+          if (!accumulatedText.trim()) {
+            turn.contentDiv.innerHTML = "<p class='muted'>Completed action card below.</p>";
+          }
+        }
+      }
+    }
+  } catch (err) {
+    turn.contentDiv.innerHTML = `<p style="color:var(--red);"><strong>Connection / Request Error:</strong> ${escapeHtml(err.message)}</p>`;
+  } finally {
+    state.streaming = false;
+    state.screenshotAttached = false;
+    renderAttachmentChips();
+    el.btnSend.disabled = false;
+    scrollToBottom();
+  }
+}
+
+// History & Settings Drawers
+async function openHistoryDrawer() {
+  el.drawerHistory.classList.remove("hidden");
+  el.historyList.innerHTML = "<p class='muted'>Loading conversations...</p>";
+  try {
+    const resp = await apiFetch("/api/v1/conversations");
+    const data = await resp.json();
+    const list = data.conversations || [];
+    if (list.length === 0) {
+      el.historyList.innerHTML = "<p class='muted'>No saved conversations yet.</p>";
+      return;
+    }
+    el.historyList.innerHTML = "";
+    list.forEach((conv) => {
+      const item = document.createElement("div");
+      item.className = "history-item";
+      item.innerHTML = `
+        <div style="min-width:0;flex:1;">
+          <div class="history-title">${escapeHtml(conv.title)}</div>
+          <div class="history-meta">${conv.message_count || 0} messages</div>
+        </div>
+        <button class="icon-btn btn-del" title="Delete">🗑</button>
+      `;
+      item.addEventListener("click", async (e) => {
+        if (e.target.closest(".btn-del")) {
+          e.stopPropagation();
+          await apiFetch(`/api/v1/conversations/${conv.id}`, { method: "DELETE" });
+          if (state.conversationId === conv.id) startNewChat();
+          openHistoryDrawer();
+          return;
+        }
+        await loadConversation(conv.id);
+        el.drawerHistory.classList.add("hidden");
+      });
+      el.historyList.appendChild(item);
+    });
+  } catch (err) {
+    el.historyList.innerHTML = `<p style="color:var(--red);">${escapeHtml(err.message)}</p>`;
+  }
+}
+
+async function loadConversation(convId) {
+  const resp = await apiFetch(`/api/v1/conversations/${convId}`);
+  if (!resp.ok) return;
+  const data = await resp.json();
+  state.conversationId = convId;
+
+  // Clear feed except emptyState
+  Array.from(el.chatFeed.children).forEach((child) => {
+    if (child.id !== "emptyState") child.remove();
+  });
+  el.emptyState.classList.add("hidden");
+
+  for (const msg of data.messages || []) {
+    if (msg.role === "user") {
+      appendUserMessage(msg.content);
+    } else if (msg.role === "assistant") {
+      const turn = createAssistantTurnContainer();
+      turn.contentDiv.innerHTML = formatMarkdown(msg.content || "");
+      (msg.cards || []).forEach((c) => renderActionCard(turn.cardsContainer, c));
+      if (msg.sources && msg.sources.length > 0) {
+        turn.sourcesDiv.classList.remove("hidden");
+        turn.sourcesDiv.innerHTML = "<span class='muted'>Sources:</span>";
+        msg.sources.forEach((s) => {
+          const a = document.createElement("a");
+          a.className = "source-link";
+          a.href = s.url;
+          a.target = "_blank";
+          a.rel = "noopener noreferrer";
+          a.textContent = s.title || s.url;
+          turn.sourcesDiv.appendChild(a);
+        });
+      }
+    }
+  }
+  scrollToBottom();
+}
+
+function startNewChat() {
+  state.conversationId = null;
+  Array.from(el.chatFeed.children).forEach((child) => {
+    if (child.id !== "emptyState") child.remove();
+  });
+  el.emptyState.classList.remove("hidden");
+  el.suggestionStrip.classList.add("hidden");
+}
+
+// Event Listeners
+el.btnCapturePage.addEventListener("click", captureActivePage);
+el.btnClearPage.addEventListener("click", () => {
+  state.capturedPage = null;
+  updateLensUI();
+});
+el.btnScreenshot.addEventListener("click", attachScreenshot);
+el.chkAutoLens.addEventListener("change", renderAttachmentChips);
+
+el.btnSend.addEventListener("click", () => sendMessage());
+el.chatInput.addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && !e.shiftKey) {
+    e.preventDefault();
+    sendMessage();
+  }
+});
+el.chatInput.addEventListener("input", () => {
+  el.chatInput.style.height = "auto";
+  el.chatInput.style.height = `${Math.min(el.chatInput.scrollHeight, 110)}px`;
+});
+
+document.querySelectorAll(".quick-card").forEach((card) => {
+  card.addEventListener("click", async () => {
+    if (card.dataset.capture === "true" && !state.capturedPage) {
+      await captureActivePage();
+    }
+    sendMessage(card.dataset.prompt);
+  });
+});
+
+el.btnNewChat.addEventListener("click", startNewChat);
+el.btnHistory.addEventListener("click", openHistoryDrawer);
+el.btnSettings.addEventListener("click", () => {
+  el.drawerSettings.classList.remove("hidden");
+  refreshBackendStatus();
+});
+
+document.querySelectorAll(".close-drawer").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    document.getElementById(btn.dataset.target).classList.add("hidden");
+  });
+});
+
+el.btnPairBackend.addEventListener("click", async () => {
+  try {
+    await pairWithBackend(el.inpManualToken.value.trim() || null);
+    el.inpManualToken.value = "";
+    await refreshBackendStatus();
+  } catch (err) {
+    el.setBackendNote.textContent = `Pair error: ${err.message}`;
+  }
+});
+
+el.btnSaveGroqKey.addEventListener("click", async () => {
+  const key = el.inpGroqKey.value.trim();
+  if (!key) return;
+  await apiFetch("/api/v1/config/preferences", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ groq_api_key: key })
+  });
+  el.inpGroqKey.value = "";
+  await refreshBackendStatus();
+});
+
+el.selModel.addEventListener("change", async () => {
+  await apiFetch("/api/v1/config/preferences", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ active_model: el.selModel.value })
+  });
+});
+
+el.langSelect.addEventListener("change", async () => {
+  await apiFetch("/api/v1/config/preferences", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ preferred_language: el.langSelect.value })
+  }).catch(() => {});
+});
+
+el.chkMailboxConsent.addEventListener("change", async () => {
+  await apiFetch("/api/v1/config/preferences", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ mailbox_ai_consent: el.chkMailboxConsent.checked })
+  });
+  await refreshBackendStatus();
+});
+
+el.chkDemoMode.addEventListener("change", async () => {
+  await apiFetch("/api/v1/config/preferences", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ demo_mode: el.chkDemoMode.checked })
+  });
+  await refreshBackendStatus();
+});
+
+el.btnGmailConnect.addEventListener("click", async () => {
+  try {
+    const resp = await apiFetch("/api/v1/gmail/auth/start", { method: "POST" });
+    const data = await resp.json();
+    if (!resp.ok) throw new Error(data.detail || "OAuth start failed");
+    await chrome.runtime.sendMessage({ type: "OPEN_APPROVED_TAB", url: data.auth_url });
+    el.setGmailNote.textContent = "Complete Google OAuth in the opened tab, then reopen Settings or wait 3s.";
+    setTimeout(refreshBackendStatus, 4000);
+  } catch (err) {
+    el.setGmailNote.textContent = err.message;
+  }
+});
+
+el.btnGmailDisconnect.addEventListener("click", async () => {
+  await apiFetch("/api/v1/gmail/disconnect", { method: "POST" });
+  await refreshBackendStatus();
+});
+
+// Initialize
+refreshBackendStatus();
+updateLensUI();
