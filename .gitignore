@@ -1,0 +1,43 @@
+# Environment & Secrets
+.env
+*.env
+!.env.example
+credentials.json
+client_secret*.json
+token.json
+*oauth_token*
+*.pem
+*.key
+*.p12
+
+# Local Runtime Data & SQLite
+data/
+backend/data/
+*.db
+*.db-journal
+*.db-wal
+*.sqlite
+*.sqlite3
+.milo_token
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+.pytest_cache/
+*.egg-info/
+dist/
+build/
+
+# Logs & OS
+*.log
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Personal / scratch captures
+scratch/
+captures/private/
