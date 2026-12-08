@@ -275,3 +275,56 @@ def test_context_compactor_and_groq_free_allowlist():
     assert "TAIL_REQUEST" in compacted
     assert "Compacted middle context" in compacted
 
+
+def test_capabilities_documents_pdf_csv_exports_and_calendar(client, auth_headers):
+    import base64
+    import io
+    from reportlab.platypus import Paragraph, SimpleDocTemplate
+    from reportlab.lib.styles import getSampleStyleSheet
+    from backend.services.calendar_service import prepare_calendar_event
+    from backend.services.document_service import generate_briefing_document
+
+    # 1. Unified Capability Registry
+    caps = client.get("/api/v1/capabilities", headers=auth_headers)
+    assert caps.status_code == 200
+    cap_ids = {c["id"] for c in caps.json()["capabilities"]}
+    assert {"multilingual_chat", "milo_mail", "milo_lens", "milo_navigator", "document_intelligence", "calendar_assist", "form_assist"}.issubset(cap_ids)
+
+    # 2. Real PDF Extraction (generate real PDF -> extract via pypdf endpoint)
+    pdf_buf = io.BytesIO()
+    doc = SimpleDocTemplate(pdf_buf)
+    doc.build([Paragraph("Alex Resume: Python, FastAPI, Chrome MV3, SQLite FTS5", getSampleStyleSheet()["Normal"])])
+    pdf_b64 = base64.b64encode(pdf_buf.getvalue()).decode("ascii")
+    r_pdf = client.post(
+        "/api/v1/documents/extract",
+        json={"filename": "alex_resume.pdf", "content_base64": pdf_b64},
+        headers=auth_headers,
+    )
+    assert r_pdf.status_code == 200
+    assert r_pdf.json()["document"]["kind"] == "pdf"
+    assert "FastAPI" in r_pdf.json()["document"]["extracted_text"]
+
+    # 3. CSV Extraction + Numeric Metrics
+    csv_b64 = base64.b64encode(b"item,price\nPowerBank,1299\nCable,299\n").decode("ascii")
+    r_csv = client.post(
+        "/api/v1/documents/extract",
+        json={"filename": "items.csv", "content_base64": csv_b64},
+        headers=auth_headers,
+    )
+    assert r_csv.status_code == 200
+    assert r_csv.json()["document"]["numeric_metrics"]["price"]["max"] == 1299.0
+
+    # 4. Report Export (.pdf & .md) + Protected Download
+    rep = generate_briefing_document("Interview Prep Brief", "## Day 1\nReview FastAPI SSE.", fmt="pdf")
+    dl = client.get(rep["download_path"], headers=auth_headers)
+    assert dl.status_code == 200
+    assert dl.content.startswith(b"%PDF")
+
+    # 5. Hinglish Calendar Event + .ics Download
+    evt = prepare_calendar_event(db, title="NovaStack Technical Interview", when_text="kal subah 11 baje")
+    assert evt["explicit_time_parsed"] is True
+    assert "calendar.google.com/calendar/render" in evt["google_calendar_url"]
+    ics_dl = client.get(evt["ics_download_path"], headers=auth_headers)
+    assert ics_dl.status_code == 200
+    assert b"BEGIN:VEVENT" in ics_dl.content
+

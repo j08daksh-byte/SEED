@@ -180,6 +180,36 @@ function domExtractPageContext() {
     .trim()
     .slice(0, 12000);
 
+  // Safely inventory visible non-password, non-card form fields for optional Form Assist
+  const formFields = [];
+  const rawInputs = document.querySelectorAll("input, textarea, select");
+  for (const el of rawInputs) {
+    if (formFields.length >= 15) break;
+    const type = (el.getAttribute("type") || el.tagName || "text").toLowerCase();
+    const nameAttr = (el.getAttribute("name") || "").toLowerCase();
+    const idAttr = el.id || "";
+    const autoAttr = (el.getAttribute("autocomplete") || "").toLowerCase();
+    if (["password", "hidden", "submit", "button", "file", "image"].includes(type)) continue;
+    if (/password|cvv|cvc|card|cc-|ssn|secret|token/.test(`${nameAttr} ${idAttr} ${autoAttr}`)) continue;
+    if (el.offsetParent === null) continue;
+    let label = "";
+    if (idAttr) {
+      const lbl = document.querySelector(`label[for="${CSS.escape(idAttr)}"]`);
+      if (lbl) label = lbl.innerText.trim();
+    }
+    if (!label) {
+      label = el.getAttribute("aria-label") || el.getAttribute("placeholder") || el.getAttribute("name") || idAttr || "Field";
+    }
+    const selector = idAttr
+      ? `#${CSS.escape(idAttr)}`
+      : nameAttr
+        ? `${el.tagName.toLowerCase()}[name="${CSS.escape(el.getAttribute("name"))}"]`
+        : "";
+    if (selector) {
+      formFields.push({ selector, label: label.slice(0, 60), type });
+    }
+  }
+
   return {
     url,
     title,
@@ -190,6 +220,7 @@ function domExtractPageContext() {
     selectedText: selection.slice(0, 3000),
     headings,
     extractedItems,
+    formFields,
     visibleText,
     capturedAt: new Date().toISOString()
   };
@@ -302,6 +333,40 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       }
       const created = await chrome.tabs.create({ url: targetUrl, active: true });
       sendResponse({ ok: true, tabId: created.id, url: targetUrl });
+      return;
+    }
+
+    if (message.type === "FILL_PERMITTED_FORM") {
+      const tab = await getActiveTab();
+      if (!tab || !tab.id || isRestrictedUrl(tab.url || "")) {
+        sendResponse({ ok: false, message: "Active tab cannot be filled." });
+        return;
+      }
+      const fields = Array.isArray(message.fields) ? message.fields.slice(0, 15) : [];
+      try {
+        const res = await chrome.scripting.executeScript({
+          target: { tabId: tab.id },
+          args: [fields],
+          func: (items) => {
+            let filled = 0;
+            for (const f of items) {
+              const el = document.querySelector(f.selector);
+              if (!el) continue;
+              const t = (el.getAttribute("type") || "").toLowerCase();
+              if (t === "password" || t === "hidden") continue;
+              el.focus();
+              el.value = f.value;
+              el.dispatchEvent(new Event("input", { bubbles: true }));
+              el.dispatchEvent(new Event("change", { bubbles: true }));
+              filled += 1;
+            }
+            return { filled };
+          }
+        });
+        sendResponse({ ok: true, filled: res?.[0]?.result?.filled || 0 });
+      } catch (err) {
+        sendResponse({ ok: false, message: String(err?.message || err) });
+      }
       return;
     }
   })();

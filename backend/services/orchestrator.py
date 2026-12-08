@@ -2,14 +2,21 @@
 
 from __future__ import annotations
 
+import html
 import json
 import re
 from typing import Any, AsyncIterator, Optional
+from urllib.parse import urlparse
+
+import httpx
 
 from backend.ai.base import AIProvider, ToolCall
 from backend.config import Settings
 from backend.db import Database
+from backend.services.calendar_service import prepare_calendar_event
+from backend.services.context_compactor import ContextCompactor
 from backend.services.contextual_memory import ContextualMemory
+from backend.services.document_service import generate_briefing_document
 from backend.services.gmail_service import GmailAuthError, GmailService
 from backend.services.navigator_service import (
     APPROVED_SITES,
@@ -17,6 +24,7 @@ from backend.services.navigator_service import (
     parse_navigation_intent,
 )
 from backend.services.prompt_guard import sanitize_page_context, validate_tool_call_policy
+from backend.services.redactor import sanitize_text
 
 # Adapted from MILO chat_service.py zero-token EN/Hinglish greeting fast-path
 _SIMPLE_GREETING_RE = re.compile(
@@ -48,6 +56,10 @@ TOOL_PERMISSION_LEVELS: dict[str, str] = {
     "navigator_compare_observed": "READ_ONLY",
     "memory_search": "READ_ONLY",
     "memory_save_note": "SAFE_RESTRICTED_WRITE",
+    "generate_briefing_document": "SAFE_RESTRICTED_WRITE",
+    "calendar_prepare_event": "SAFE_RESTRICTED_WRITE",
+    "web_research_fetch": "READ_ONLY",
+    "form_fill_assist": "CONSEQUENTIAL_MUTATION",
 }
 
 TOOLS_SCHEMA: list[dict[str, Any]] = [
@@ -216,6 +228,91 @@ TOOLS_SCHEMA: list[dict[str, Any]] = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "generate_briefing_document",
+            "description": (
+                "Generate a downloadable PDF or Markdown report (interview prep roadmap, research brief, resume gap analysis) "
+                "and present a download card in the UI."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "title": {"type": "string", "description": "Document title"},
+                    "content_markdown": {"type": "string", "description": "Well-structured Markdown body"},
+                    "format": {"type": "string", "enum": ["pdf", "md"], "description": "Output format (pdf or md)"},
+                },
+                "required": ["title", "content_markdown"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "calendar_prepare_event",
+            "description": (
+                "Schedule a meeting, interview, or deadline reminder from English/Hinglish text. "
+                "Creates a local reminder, downloadable .ics invite, and 1-click Google Calendar link."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "title": {"type": "string", "description": "Event or meeting title"},
+                    "when_text": {"type": "string", "description": "Date/time phrase e.g. 'kal subah 11 baje' or '2026-12-11 15:00'"},
+                    "duration_minutes": {"type": "integer", "description": "Duration in minutes (default 30)"},
+                    "notes": {"type": "string", "description": "Optional agenda or link"},
+                },
+                "required": ["title", "when_text"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "web_research_fetch",
+            "description": (
+                "Fetch public documentation or reference page content from an approved research domain "
+                "(wikipedia.org, docs.python.org, developer.mozilla.org, github.com, pypi.org, arxiv.org) for verifiable citations."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "url": {"type": "string", "description": "Exact HTTPS URL on an approved reference site"},
+                },
+                "required": ["url"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "form_fill_assist",
+            "description": (
+                "Prepare suggested non-password values for visible form fields on the currently captured page. "
+                "Renders a human-confirmed Form Assist card; never auto-submits."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "fields": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "selector": {"type": "string"},
+                                "label": {"type": "string"},
+                                "value": {"type": "string"},
+                            },
+                            "required": ["selector", "value"],
+                        },
+                        "description": "Suggested field selector + value pairs from captured formFields",
+                    },
+                },
+                "required": ["fields"],
+            },
+        },
+    },
 ]
 
 
@@ -337,6 +434,7 @@ class ChatOrchestrator:
         user_message: str,
         language_pref: str = "auto",
         page_context: Optional[dict[str, Any]] = None,
+        attached_document: Optional[dict[str, Any]] = None,
         screenshot_attached: bool = False,
         model_override: Optional[str] = None,
     ) -> AsyncIterator[str]:
@@ -431,8 +529,20 @@ class ChatOrchestrator:
                 llm_messages.append({"role": item["role"], "content": item["content"]})
 
         current_user_content = user_message
+        if attached_document and attached_document.get("extracted_text"):
+            doc_name = str(attached_document.get("filename") or "uploaded_document")
+            doc_text = sanitize_text(str(attached_document.get("extracted_text") or ""))[:8000]
+            self.memory.upsert("documents", doc_name, doc_text[:3500])
+            current_user_content = (
+                f"<ATTACHED_DOCUMENT name=\"{doc_name}\" kind=\"{attached_document.get('kind', 'text')}\">\n"
+                f"{doc_text}\n</ATTACHED_DOCUMENT>\n\n{current_user_content}"
+            )
         if sanitized_page:
-            current_user_content = f"{sanitized_page.wrapped_text}\n\nUSER REQUEST:\n{user_message}"
+            form_hint = ""
+            form_fields = (page_context or {}).get("formFields") or []
+            if form_fields:
+                form_hint = "\nObserved Non-Password Form Fields:\n" + json.dumps(form_fields[:15], ensure_ascii=False)
+            current_user_content = f"{sanitized_page.wrapped_text}{form_hint}\n\nUSER REQUEST:\n{current_user_content}"
         if screenshot_attached and not caps.supports_vision:
             current_user_content += (
                 "\n\n[SYSTEM NOTE: User attached a screenshot, but the current provider/model is text-only. "
@@ -871,6 +981,116 @@ class ChatOrchestrator:
                         "changed": written,
                         "title": title,
                         "summary": f"Saved note '{title}'",
+                    },
+                    cards,
+                    sources,
+                )
+
+            if tc.name == "generate_briefing_document":
+                title = str(args.get("title") or "MILO Briefing").strip()
+                body_md = str(args.get("content_markdown") or "").strip()
+                fmt = str(args.get("format") or "pdf").lower()
+                doc_info = generate_briefing_document(title=title, content_markdown=body_md, fmt=fmt)
+                cards.append({"type": "document_ready", "title": title, **doc_info})
+                return (
+                    {
+                        "ok": True,
+                        **doc_info,
+                        "summary": f"Generated {doc_info['format'].upper()} report ({doc_info['filename']})",
+                    },
+                    cards,
+                    sources,
+                )
+
+            if tc.name == "calendar_prepare_event":
+                title = str(args.get("title") or "Meeting").strip()
+                when_text = str(args.get("when_text") or "").strip()
+                dur = int(args.get("duration_minutes") or 30)
+                notes = str(args.get("notes") or "").strip()
+                evt = prepare_calendar_event(
+                    db=self.db,
+                    title=title,
+                    when_text=when_text,
+                    duration_minutes=dur,
+                    notes=notes,
+                )
+                cards.append({"type": "calendar_event", **evt})
+                return (
+                    {
+                        "ok": True,
+                        **evt,
+                        "summary": f"Prepared event: {evt['title']}",
+                    },
+                    cards,
+                    sources,
+                )
+
+            if tc.name == "web_research_fetch":
+                url = str(args.get("url") or "").strip()
+                parsed_u = urlparse(url)
+                host = (parsed_u.hostname or "").lower()
+                allowed_hosts = (
+                    "wikipedia.org",
+                    "docs.python.org",
+                    "developer.mozilla.org",
+                    "github.com",
+                    "pypi.org",
+                    "arxiv.org",
+                    "stackoverflow.com",
+                )
+                if parsed_u.scheme != "https" or not any(host == h or host.endswith(f".{h}") for h in allowed_hosts):
+                    return (
+                        {
+                            "ok": False,
+                            "error": f"Blocked: '{url}' is outside approved public research domains.",
+                            "summary": "Unapproved research domain",
+                        },
+                        cards,
+                        sources,
+                    )
+                with httpx.Client(timeout=10.0, follow_redirects=True) as client:
+                    resp = client.get(url, headers={"User-Agent": "MILO-Research/1.0"})
+                    if resp.status_code != 200:
+                        return (
+                            {"ok": False, "error": f"HTTP {resp.status_code} fetching {url}", "summary": "Fetch failed"},
+                            cards,
+                            sources,
+                        )
+                    raw_html = resp.text
+                cleaned = re.sub(r"<(script|style|noscript)[^>]*>[\s\S]*?</\1>", " ", raw_html, flags=re.I)
+                cleaned = html.unescape(re.sub(r"<[^>]+>", " ", cleaned))
+                compacted = ContextCompactor().compact_prompt(sanitize_text(cleaned), max_chars=5500)
+                sources.append({"title": host, "url": url})
+                return (
+                    {"ok": True, "url": url, "excerpt": compacted, "summary": f"Fetched {host}"},
+                    cards,
+                    sources,
+                )
+
+            if tc.name == "form_fill_assist":
+                fields = args.get("fields") or []
+                safe_fields = [
+                    {
+                        "selector": str(f.get("selector") or ""),
+                        "label": str(f.get("label") or f.get("selector") or "Field"),
+                        "value": str(f.get("value") or ""),
+                    }
+                    for f in fields[:15]
+                    if f.get("selector") and "password" not in str(f.get("selector")).lower()
+                ]
+                cards.append(
+                    {
+                        "type": "form_confirm",
+                        "fields": safe_fields,
+                        "url": str((page_context or {}).get("url") or ""),
+                    }
+                )
+                return (
+                    {
+                        "ok": True,
+                        "field_count": len(safe_fields),
+                        "awaiting_user_confirmation": True,
+                        "summary": f"Prepared {len(safe_fields)} form field suggestion(s)",
                     },
                     cards,
                     sources,

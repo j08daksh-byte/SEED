@@ -29,7 +29,9 @@ This project follows a **reuse-first engineering policy**: proven original MILO 
 | `google-auth-oauthlib` / `google-auth-httplib2` | `1.5.0` / `0.4.4` | Apache-2.0 | Official Google OAuth 2.0 flow with PKCE & token refresh. |
 | `fastapi` / `uvicorn` | `0.141.1` / `0.52.4` | MIT / BSD-3-Clause | Local loopback HTTP + SSE API server (`127.0.0.1:8788`). |
 | `httpx` / `pydantic` / `python-dotenv` | `0.28.1` / `2.13.5` / `1.2.3` | BSD-3-Clause / MIT | HTTP testing/transport, schema validation, and `.env` loading. |
-| `pillow` / `pytest` | `12.1.1` / `9.1.1` | HPND / MIT | Extension icon generation and automated verification suite. |
+| `pillow` / `pytest` | `12.1.1` / `9.1.1` | HPND / MIT | Extension icon generation, image metadata checks, and automated verification suite. |
+| `pypdf` (`github.com/py-pdf/pypdf`) | `7.3.1` | BSD-3-Clause | Pure-Python PDF text extraction for uploaded resumes, papers, and documents. |
+| `reportlab` | `4.5.1` | BSD-3-Clause | Generates downloadable PDF briefing/interview-prep/research reports. |
 
 ### Extension Vendored Libraries (`extension/vendor/`)
 | Library / Repo | Version | License | Role in SEED |

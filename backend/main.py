@@ -2,19 +2,23 @@
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import secrets
+from pathlib import Path
 from typing import Any, Optional
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, status
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import HTMLResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from backend.ai.registry import get_ai_provider
 from backend.config import settings
 from backend.db import Database
+from backend.services.capability_registry import get_capability_catalog
+from backend.services.document_service import EXPORTS_DIR, extract_uploaded_document
 from backend.services.gmail_service import GmailAuthError, GmailService
 from backend.services.navigator_service import build_grounded_comparison, parse_navigation_intent
 from backend.services.orchestrator import ChatOrchestrator
@@ -93,8 +97,14 @@ class ChatStreamRequest(BaseModel):
     message: str = Field(..., min_length=1, max_length=12000)
     language_pref: str = "auto"
     page_context: Optional[dict[str, Any]] = None
+    attached_document: Optional[dict[str, Any]] = None
     screenshot_attached: bool = False
     model_override: Optional[str] = None
+
+
+class DocumentExtractRequest(BaseModel):
+    filename: str
+    content_base64: str
 
 
 class ConfirmActionRequest(BaseModel):
@@ -242,6 +252,7 @@ async def chat_stream(body: ChatStreamRequest) -> StreamingResponse:
         user_message=body.message,
         language_pref=body.language_pref,
         page_context=body.page_context,
+        attached_document=body.attached_document,
         screenshot_attached=body.screenshot_attached,
         model_override=body.model_override,
     )
@@ -416,6 +427,35 @@ def gmail_oauth_callback(
 @app.post("/api/v1/gmail/disconnect", dependencies=[Depends(require_auth)])
 def gmail_disconnect() -> dict[str, Any]:
     return gmail_service.disconnect()
+
+
+# --- Unified Capabilities, Documents & Exports ---
+@app.get("/api/v1/capabilities", dependencies=[Depends(require_auth)])
+def capabilities_endpoint() -> dict[str, Any]:
+    return get_capability_catalog(settings, ai_provider, gmail_service)
+
+
+@app.post("/api/v1/documents/extract", dependencies=[Depends(require_auth)])
+def extract_document_endpoint(body: DocumentExtractRequest) -> dict[str, Any]:
+    try:
+        raw_bytes = base64.b64decode(body.content_base64, validate=True)
+        extracted = extract_uploaded_document(body.filename, raw_bytes)
+        return {"ok": True, "document": extracted}
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Document extraction failed: {exc}") from exc
+
+
+@app.get("/api/v1/exports/{filename}", dependencies=[Depends(require_auth)])
+def download_export(filename: str) -> FileResponse:
+    safe_name = Path(filename).name
+    target = (EXPORTS_DIR / safe_name).resolve()
+    try:
+        target.relative_to(EXPORTS_DIR.resolve())
+    except ValueError as exc:
+        raise HTTPException(status_code=403, detail="Invalid export path.") from exc
+    if not target.is_file():
+        raise HTTPException(status_code=404, detail="Exported file not found.")
+    return FileResponse(path=str(target), filename=safe_name)
 
 
 # --- Contextual Memory ---

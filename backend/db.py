@@ -93,6 +93,16 @@ class Database:
                     detail_json TEXT NOT NULL,
                     created_at TEXT NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS reminders (
+                    id TEXT PRIMARY KEY,
+                    title TEXT NOT NULL,
+                    start_iso TEXT NOT NULL,
+                    end_iso TEXT NOT NULL,
+                    notes TEXT,
+                    ics_filename TEXT,
+                    created_at TEXT NOT NULL
+                );
                 """
             )
 

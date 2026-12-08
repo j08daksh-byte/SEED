@@ -8,6 +8,7 @@ const state = {
   backendOnline: false,
   config: null,
   capturedPage: null,
+  attachedDocument: null,
   screenshotAttached: false,
   streaming: false,
   pendingOriginPattern: null
@@ -33,6 +34,8 @@ const el = {
   chatInput: document.getElementById("chatInput"),
   langSelect: document.getElementById("langSelect"),
   chkAutoLens: document.getElementById("chkAutoLens"),
+  inpFileAttach: document.getElementById("inpFileAttach"),
+  btnAttachDoc: document.getElementById("btnAttachDoc"),
   btnVoiceMic: document.getElementById("btnVoiceMic"),
   btnSend: document.getElementById("btnSend"),
   btnHistory: document.getElementById("btnHistory"),
@@ -278,6 +281,15 @@ function renderAttachmentChips() {
       onRemove: () => {
         state.capturedPage = null;
         updateLensUI();
+      }
+    });
+  }
+  if (state.attachedDocument) {
+    chips.push({
+      label: `Doc: ${state.attachedDocument.filename.slice(0, 24)}`,
+      onRemove: () => {
+        state.attachedDocument = null;
+        renderAttachmentChips();
       }
     });
   }
@@ -704,10 +716,69 @@ function renderActionCard(container, card) {
       await apiFetch("/api/v1/config/preferences", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ mailbox_ai_consent: true })
+        body: JSON.stringify({ mailbox_ai_consent: el.chkMailboxConsent.checked !== undefined ? true : true })
       });
       await refreshBackendStatus();
       div.querySelector(".card-actions").innerHTML = "<span class='card-badge verified'>Consent Granted — Retry your request</span>";
+    });
+  } else if (card.type === "document_ready") {
+    div.innerHTML = `
+      <div class="card-head">
+        <span class="card-title">${escapeHtml(card.title || "Generated Report")}</span>
+        <span class="card-badge verified">${escapeHtml((card.format || "pdf").toUpperCase())}</span>
+      </div>
+      <div class="muted">${escapeHtml(card.filename)} (${card.byte_size || 0} bytes)</div>
+      <div class="card-actions">
+        <button class="btn-teal-sm btn-dl-export">Download ${escapeHtml((card.format || "pdf").toUpperCase())}</button>
+      </div>
+    `;
+    div.querySelector(".btn-dl-export").addEventListener("click", () => downloadProtectedExport(card.download_path, card.filename));
+  } else if (card.type === "calendar_event") {
+    div.innerHTML = `
+      <div class="card-head">
+        <span class="card-title">${escapeHtml(card.title)}</span>
+        <span class="card-badge">CALENDAR</span>
+      </div>
+      <div class="muted">Start: ${escapeHtml(card.start_iso)}</div>
+      <div class="card-actions">
+        <a class="btn-teal-sm" style="text-decoration:none;" href="${escapeHtml(card.google_calendar_url)}" target="_blank" rel="noopener noreferrer">Add to Google Calendar</a>
+        <button class="btn-ghost-sm btn-dl-ics">Download .ics</button>
+      </div>
+    `;
+    div.querySelector(".btn-dl-ics").addEventListener("click", () => downloadProtectedExport(card.ics_download_path, card.ics_filename));
+  } else if (card.type === "form_confirm") {
+    div.innerHTML = `
+      <div class="card-head">
+        <span class="card-title">Form Assist — Review Before Filling</span>
+        <span class="card-badge demo">NO AUTO-SUBMIT</span>
+      </div>
+      <div class="form-fields-wrap" style="display:flex;flex-direction:column;gap:6px;"></div>
+      <div class="card-actions">
+        <button class="btn-teal-sm btn-fill-form">Fill Permitted Form</button>
+        <button class="btn-ghost-sm btn-cancel-form">Cancel</button>
+      </div>
+      <div class="muted card-result hidden"></div>
+    `;
+    const wrap = div.querySelector(".form-fields-wrap");
+    (card.fields || []).forEach((f) => {
+      const row = document.createElement("div");
+      row.innerHTML = `<label class="field-label">${escapeHtml(f.label)}</label><input class="input-field form-val" data-sel="${escapeHtml(f.selector)}" value="${escapeHtml(f.value)}" />`;
+      wrap.appendChild(row);
+    });
+    const resEl = div.querySelector(".card-result");
+    div.querySelector(".btn-fill-form").addEventListener("click", async () => {
+      const items = Array.from(div.querySelectorAll(".form-val")).map((inp) => ({
+        selector: inp.dataset.sel,
+        value: inp.value
+      }));
+      const r = await chrome.runtime.sendMessage({ type: "FILL_PERMITTED_FORM", fields: items });
+      resEl.textContent = r?.ok ? `Filled ${r.filled} form field(s). Please review and submit manually.` : (r?.message || "Form fill blocked.");
+      resEl.classList.remove("hidden");
+    });
+    div.querySelector(".btn-cancel-form").addEventListener("click", () => {
+      div.querySelector(".card-actions").classList.add("hidden");
+      resEl.textContent = "Cancelled — page form untouched.";
+      resEl.classList.remove("hidden");
     });
   }
 
@@ -729,6 +800,24 @@ function renderSuggestions(items) {
     btn.addEventListener("click", () => sendMessage(text));
     el.suggestionStrip.appendChild(btn);
   });
+}
+
+async function downloadProtectedExport(downloadPath, filename) {
+  try {
+    const resp = await apiFetch(downloadPath);
+    if (!resp.ok) throw new Error(`Download failed (${resp.status})`);
+    const blob = await resp.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 4000);
+  } catch (err) {
+    showBanner(`Download failed: ${err.message}`, [{ label: "Dismiss", primary: false, onClick: hideBanner }], true);
+  }
 }
 
 // Streaming Send Flow
@@ -754,6 +843,7 @@ async function sendMessage(overrideText = null) {
       message: text,
       language_pref: el.langSelect.value,
       page_context: el.chkAutoLens.checked ? state.capturedPage : null,
+      attached_document: state.attachedDocument,
       screenshot_attached: state.screenshotAttached,
       model_override: el.selModel.value
     };
@@ -847,6 +937,7 @@ async function sendMessage(overrideText = null) {
     turn.contentDiv.innerHTML = `<p style="color:var(--red);"><strong>Connection / Request Error:</strong> ${escapeHtml(err.message)}</p>`;
   } finally {
     state.streaming = false;
+    state.attachedDocument = null;
     state.screenshotAttached = false;
     renderAttachmentChips();
     el.btnSend.disabled = false;
@@ -951,6 +1042,32 @@ el.btnScreenshot.addEventListener("click", attachScreenshot);
 el.chkAutoLens.addEventListener("change", renderAttachmentChips);
 
 el.btnSend.addEventListener("click", () => sendMessage());
+
+// Document / Resume / PDF / Image attachment handler
+el.btnAttachDoc?.addEventListener("click", () => el.inpFileAttach?.click());
+el.inpFileAttach?.addEventListener("change", async () => {
+  const file = el.inpFileAttach.files?.[0];
+  el.inpFileAttach.value = "";
+  if (!file) return;
+  try {
+    const buf = await file.arrayBuffer();
+    const bytes = new Uint8Array(buf);
+    let binary = "";
+    for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]);
+    const contentBase64 = btoa(binary);
+    const resp = await apiFetch("/api/v1/documents/extract", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ filename: file.name, content_base64: contentBase64 })
+    });
+    const data = await resp.json();
+    if (!resp.ok) throw new Error(data.detail || "Upload failed");
+    state.attachedDocument = data.document;
+    renderAttachmentChips();
+  } catch (err) {
+    showBanner(`Could not read file: ${err.message}`, [{ label: "Dismiss", primary: false, onClick: hideBanner }], true);
+  }
+});
 
 // Voice Input via Web Speech API (zero external audio upload)
 let activeRecognition = null;
