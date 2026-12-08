@@ -1,9 +1,12 @@
 // MILO Hackathon Edition — Chrome Side Panel Controller
 
-const BACKEND_BASE = "http://127.0.0.1:8788";
+const BACKEND_BASE = (window.MILO_CONFIG?.API_BASE_URL || "http://127.0.0.1:8788").replace(/\/+$/, "");
+const RUNTIME_ENV = window.MILO_CONFIG?.ENV || "local";
 
 const state = {
   apiToken: null,
+  bearerToken: null,
+  authMode: RUNTIME_ENV === "production" ? "bearer_user_session" : "local_token",
   conversationId: null,
   backendOnline: false,
   config: null,
@@ -47,6 +50,13 @@ const el = {
   setBackendNote: document.getElementById("setBackendNote"),
   setAiNote: document.getElementById("setAiNote"),
   setGmailNote: document.getElementById("setGmailNote"),
+  localPairControls: document.getElementById("localPairControls"),
+  prodAuthControls: document.getElementById("prodAuthControls"),
+  inpAuthEmail: document.getElementById("inpAuthEmail"),
+  inpAuthPassword: document.getElementById("inpAuthPassword"),
+  btnAuthLogin: document.getElementById("btnAuthLogin"),
+  btnAuthRegister: document.getElementById("btnAuthRegister"),
+  btnAuthLogout: document.getElementById("btnAuthLogout"),
   inpManualToken: document.getElementById("inpManualToken"),
   btnPairBackend: document.getElementById("btnPairBackend"),
   selModel: document.getElementById("selModel"),
@@ -147,15 +157,27 @@ function hideBanner() {
   el.bannerActions.innerHTML = "";
 }
 
-// Backend Auth & API Helper
-async function getStoredToken() {
-  const data = await chrome.storage.local.get(["milo_api_token"]);
-  return data.milo_api_token || null;
+// Backend Auth & API Helper (supports local X-MILO-Token and production per-user Bearer JWT)
+async function getStoredTokens() {
+  const data = await chrome.storage.local.get(["milo_api_token", "milo_bearer_token"]);
+  return {
+    apiToken: data.milo_api_token || null,
+    bearerToken: data.milo_bearer_token || null
+  };
 }
 
 async function setStoredToken(token) {
   state.apiToken = token;
   await chrome.storage.local.set({ milo_api_token: token });
+}
+
+async function setStoredBearer(token) {
+  state.bearerToken = token;
+  if (token) {
+    await chrome.storage.local.set({ milo_bearer_token: token });
+  } else {
+    await chrome.storage.local.remove(["milo_bearer_token"]);
+  }
 }
 
 async function pairWithBackend(manualToken = null) {
@@ -174,9 +196,21 @@ async function pairWithBackend(manualToken = null) {
 }
 
 async function apiFetch(path, options = {}, retryAuth = true) {
-  if (!state.apiToken) {
-    state.apiToken = await getStoredToken();
+  const stored = await getStoredTokens();
+  if (!state.apiToken) state.apiToken = stored.apiToken;
+  if (!state.bearerToken) state.bearerToken = stored.bearerToken;
+
+  if (state.authMode === "bearer_user_session") {
+    if (!state.bearerToken) {
+      throw new Error("Sign in required.");
+    }
+    const headers = {
+      ...(options.headers || {}),
+      Authorization: `Bearer ${state.bearerToken}`
+    };
+    return fetch(`${BACKEND_BASE}${path}`, { ...options, headers });
   }
+
   if (!state.apiToken) {
     await pairWithBackend();
   }
@@ -196,7 +230,12 @@ async function refreshBackendStatus() {
   try {
     const healthResp = await fetch(`${BACKEND_BASE}/health`);
     if (!healthResp.ok) throw new Error("Backend unhealthy");
+    const healthData = await healthResp.json().catch(() => ({}));
     state.backendOnline = true;
+    state.authMode = healthData.env === "production" ? "bearer_user_session" : "local_token";
+    el.localPairControls?.classList.toggle("hidden", state.authMode === "bearer_user_session");
+    el.prodAuthControls?.classList.toggle("hidden", state.authMode !== "bearer_user_session");
+
     el.statusBackend.textContent = "● Online";
     el.statusBackend.className = "pill pill-ok";
 
@@ -204,15 +243,20 @@ async function refreshBackendStatus() {
     try {
       cfgResp = await apiFetch("/api/v1/config/status");
     } catch (pairErr) {
-      el.statusBackend.textContent = "● Pairing Needed";
+      el.statusBackend.textContent = state.authMode === "bearer_user_session" ? "● Sign In" : "● Pairing Needed";
       el.statusBackend.className = "pill pill-demo";
       const extId = chrome?.runtime?.id || "unknown";
-      el.setBackendNote.textContent = `Backend online. Enter the local pairing token printed by start_milo.bat (Extension ID: ${extId}).`;
+      el.setBackendNote.textContent =
+        state.authMode === "bearer_user_session"
+          ? `Hosted backend online (${BACKEND_BASE}). Sign in or register below.`
+          : `Backend online. Enter the local pairing token printed by start_milo.bat (Extension ID: ${extId}).`;
       showBanner(
-        `First-time setup: open Settings (⚙) and paste the Local Pairing Token from start_milo.bat (or allowlist ID: ${extId}).`,
+        state.authMode === "bearer_user_session"
+          ? "Sign in inside Settings (⚙) to access your hosted MILO workspace."
+          : `First-time setup: open Settings (⚙) and paste the Local Pairing Token from start_milo.bat (or allowlist ID: ${extId}).`,
         [
           {
-            label: "Open Pairing Settings",
+            label: state.authMode === "bearer_user_session" ? "Sign In" : "Open Pairing Settings",
             primary: true,
             onClick: () => el.drawerSettings.classList.remove("hidden")
           }
@@ -220,7 +264,14 @@ async function refreshBackendStatus() {
       );
       return;
     }
-    if (!cfgResp.ok) throw new Error("Could not read config status");
+    if (!cfgResp.ok) {
+      if (cfgResp.status === 401 && state.authMode === "bearer_user_session") {
+        await setStoredBearer(null);
+        return refreshBackendStatus();
+      }
+      throw new Error("Could not read config status");
+    }
+    el.btnAuthLogout?.classList.toggle("hidden", state.authMode !== "bearer_user_session");
     const cfg = await cfgResp.json();
     state.config = cfg;
 
@@ -1253,6 +1304,37 @@ el.btnPairBackend.addEventListener("click", async () => {
   } catch (err) {
     el.setBackendNote.textContent = `Pair error: ${err.message}`;
   }
+});
+
+async function handleProdAuth(endpoint) {
+  const email = (el.inpAuthEmail?.value || "").trim();
+  const password = el.inpAuthPassword?.value || "";
+  if (!email || password.length < 8) {
+    el.setBackendNote.textContent = "Enter a valid email and password (min 8 chars).";
+    return;
+  }
+  try {
+    const resp = await fetch(`${BACKEND_BASE}${endpoint}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email, password })
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) throw new Error(data.detail || `Auth failed (${resp.status})`);
+    await setStoredBearer(data.access_token);
+    if (el.inpAuthPassword) el.inpAuthPassword.value = "";
+    await refreshBackendStatus();
+  } catch (err) {
+    el.setBackendNote.textContent = `Auth error: ${err.message}`;
+  }
+}
+
+el.btnAuthLogin?.addEventListener("click", () => handleProdAuth("/api/v1/auth/login"));
+el.btnAuthRegister?.addEventListener("click", () => handleProdAuth("/api/v1/auth/register"));
+el.btnAuthLogout?.addEventListener("click", async () => {
+  await setStoredBearer(null);
+  startNewChat();
+  await refreshBackendStatus();
 });
 
 el.btnSaveGroqKey.addEventListener("click", async () => {

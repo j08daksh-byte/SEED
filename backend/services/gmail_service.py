@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import base64
 import json
+import re
 import secrets
 from email.message import EmailMessage
+from pathlib import Path
 from typing import Any, Optional
 
 from google.auth.transport.requests import Request
@@ -50,17 +52,29 @@ class GmailService:
             }
         return None
 
-    def _load_credentials(self) -> Optional[Credentials]:
-        if not self.settings.gmail_token_path.exists():
+    def _token_path_for_user(self, user_id: str = "local_default") -> Path:
+        if user_id == "local_default":
+            return self.settings.gmail_token_path
+        safe_uid = re.sub(r"[^a-zA-Z0-9_-]", "_", user_id)[:64] or "user"
+        return self.settings.data_dir / "tokens" / safe_uid / "gmail_token.json"
+
+    def _consent_keys(self, user_id: str = "local_default") -> tuple[str, str]:
+        if user_id == "local_default":
+            return "mailbox_ai_consent", "mailbox_ai_consent_email"
+        return f"mailbox_ai_consent::{user_id}", f"mailbox_ai_consent_email::{user_id}"
+
+    def _load_credentials(self, user_id: str = "local_default") -> Optional[Credentials]:
+        tok_path = self._token_path_for_user(user_id)
+        if not tok_path.exists():
             return None
         try:
             creds = Credentials.from_authorized_user_file(
-                str(self.settings.gmail_token_path),
+                str(tok_path),
                 scopes=GMAIL_SCOPES,
             )
             if creds and creds.expired and creds.refresh_token:
                 creds.refresh(Request())
-                self.settings.gmail_token_path.write_text(creds.to_json(), encoding="utf-8")
+                tok_path.write_text(creds.to_json(), encoding="utf-8")
             if creds and creds.valid:
                 return creds
         except Exception:
@@ -68,21 +82,27 @@ class GmailService:
         return None
 
     def is_demo_enabled(self) -> bool:
+        if self.settings.is_production():
+            return self.db.get_bool_setting("demo_mode", False)
         return self.db.get_bool_setting("demo_mode", self.settings.demo_mode_default)
 
-    def has_mailbox_ai_consent(self, current_email: Optional[str] = None) -> bool:
-        if not self.db.get_bool_setting("mailbox_ai_consent", False):
+    def has_mailbox_ai_consent(
+        self, current_email: Optional[str] = None, user_id: str = "local_default"
+    ) -> bool:
+        c_key, e_key = self._consent_keys(user_id)
+        if not self.db.get_bool_setting(c_key, False):
             return False
         if current_email:
-            bound = self.db.get_setting("mailbox_ai_consent_email")
+            bound = self.db.get_setting(e_key)
             if bound and bound != current_email:
                 return False
         return True
 
-    def get_status(self) -> dict[str, Any]:
+    def get_status(self, user_id: str = "local_default") -> dict[str, Any]:
         oauth_configured = self.settings.has_gmail_oauth_client()
-        token_exists = self.settings.gmail_token_path.exists()
-        creds = self._load_credentials()
+        tok_path = self._token_path_for_user(user_id)
+        token_exists = tok_path.exists()
+        creds = self._load_credentials(user_id=user_id)
         connected_email: Optional[str] = None
         token_error = False
         if creds:
@@ -106,7 +126,7 @@ class GmailService:
             "mode": mode,
             "email": connected_email or (DEMO_PROFILE_EMAIL if demo_active else None),
             "demo_mode": demo_active,
-            "mailbox_ai_consent": self.has_mailbox_ai_consent(connected_email) if connected_email else False,
+            "mailbox_ai_consent": self.has_mailbox_ai_consent(connected_email, user_id=user_id) if connected_email else False,
             "scopes": GMAIL_SCOPES,
             "setup_required": (
                 "Stored Gmail OAuth token expired or was revoked. Disconnect or reconnect Gmail in Settings."
@@ -119,7 +139,7 @@ class GmailService:
             ),
         }
 
-    def start_oauth(self) -> dict[str, Any]:
+    def start_oauth(self, user_id: str = "local_default") -> dict[str, Any]:
         client_config = self._client_config()
         if not client_config:
             raise GmailAuthError(
@@ -139,14 +159,15 @@ class GmailService:
             state=state,
         )
         code_verifier = getattr(flow, "code_verifier", None)
-        self.db.save_oauth_state(state=state, code_verifier=code_verifier)
-        self.db.log_event("gmail_oauth_started", {"redirect_uri": self.settings.google_redirect_uri})
+        self.db.save_oauth_state(state=state, code_verifier=code_verifier, user_id=user_id)
+        self.db.log_event("gmail_oauth_started", {"user_id": user_id, "redirect_uri": self.settings.google_redirect_uri})
         return {"auth_url": auth_url, "state": state}
 
     def handle_oauth_callback(self, code: str, state: str) -> dict[str, Any]:
         state_row = self.db.pop_oauth_state(state)
         if not state_row:
             raise GmailAuthError("Invalid or expired OAuth state parameter. Please restart Gmail connection.")
+        user_id = str(state_row.get("user_id") or "local_default")
         client_config = self._client_config()
         if not client_config:
             raise GmailAuthError("Google OAuth client configuration missing.")
@@ -160,40 +181,43 @@ class GmailService:
             flow.code_verifier = state_row["code_verifier"]
         flow.fetch_token(code=code)
         creds = flow.credentials
-        self.settings.gmail_token_path.parent.mkdir(parents=True, exist_ok=True)
-        self.settings.gmail_token_path.write_text(creds.to_json(), encoding="utf-8")
+        tok_path = self._token_path_for_user(user_id)
+        tok_path.parent.mkdir(parents=True, exist_ok=True)
+        tok_path.write_text(creds.to_json(), encoding="utf-8")
 
         service = build("gmail", "v1", credentials=creds, cache_discovery=False)
         profile = service.users().getProfile(userId="me").execute()
         email_addr = profile.get("emailAddress", "connected")
-        # Reset consent when connecting/switching accounts so the founder explicitly consents for this mailbox
-        prev_email = self.db.get_setting("mailbox_ai_consent_email")
+        c_key, e_key = self._consent_keys(user_id)
+        prev_email = self.db.get_setting(e_key)
         if prev_email != email_addr:
-            self.db.set_setting("mailbox_ai_consent", "false")
-            self.db.set_setting("mailbox_ai_consent_email", email_addr)
-        self.db.log_event("gmail_oauth_connected", {"email": email_addr})
-        return {"connected": True, "email": email_addr}
+            self.db.set_setting(c_key, "false")
+            self.db.set_setting(e_key, email_addr)
+        self.db.log_event("gmail_oauth_connected", {"user_id": user_id, "email": email_addr})
+        return {"connected": True, "email": email_addr, "user_id": user_id}
 
-    def disconnect(self) -> dict[str, Any]:
-        if self.settings.gmail_token_path.exists():
-            self.settings.gmail_token_path.unlink()
-        self.db.set_setting("mailbox_ai_consent", "false")
-        self.db.set_setting("mailbox_ai_consent_email", "")
-        self.db.log_event("gmail_disconnected", {})
+    def disconnect(self, user_id: str = "local_default") -> dict[str, Any]:
+        tok_path = self._token_path_for_user(user_id)
+        if tok_path.exists():
+            tok_path.unlink()
+        c_key, e_key = self._consent_keys(user_id)
+        self.db.set_setting(c_key, "false")
+        self.db.set_setting(e_key, "")
+        self.db.log_event("gmail_disconnected", {"user_id": user_id})
         return {"connected": False}
 
-    def _get_live_service(self):
-        creds = self._load_credentials()
+    def _get_live_service(self, user_id: str = "local_default"):
+        creds = self._load_credentials(user_id=user_id)
         if not creds:
             return None
         return build("gmail", "v1", credentials=creds, cache_discovery=False)
 
-    def _require_live_or_demo(self) -> tuple[Any, bool]:
+    def _require_live_or_demo(self, user_id: str = "local_default") -> tuple[Any, bool]:
         """Return (gmail_api_service, is_demo). Fails closed on broken live tokens."""
-        live = self._get_live_service()
+        live = self._get_live_service(user_id=user_id)
         if live is not None:
             return live, False
-        if self.settings.gmail_token_path.exists():
+        if self._token_path_for_user(user_id).exists():
             raise GmailAuthError(
                 "Stored Gmail OAuth session expired or failed verification. Please disconnect or reconnect Gmail in Settings."
             )
@@ -223,8 +247,8 @@ class GmailService:
     def _headers_map(headers: list[dict[str, str]]) -> dict[str, str]:
         return {h["name"].lower(): h["value"] for h in headers if "name" in h and "value" in h}
 
-    def search_messages(self, query: str = "", max_results: int = 8) -> dict[str, Any]:
-        live, is_demo = self._require_live_or_demo()
+    def search_messages(self, query: str = "", max_results: int = 8, user_id: str = "local_default") -> dict[str, Any]:
+        live, is_demo = self._require_live_or_demo(user_id=user_id)
         if is_demo:
             items = demo_mailbox.search(query=query, max_results=max_results)
             return {"mode": "demo", "is_demo": True, "query": query, "results": items}
@@ -269,8 +293,8 @@ class GmailService:
         except HttpError as exc:
             raise GmailAuthError(f"Gmail API search failed: {exc}") from exc
 
-    def read_thread(self, thread_id: str) -> dict[str, Any]:
-        live, is_demo = self._require_live_or_demo()
+    def read_thread(self, thread_id: str, user_id: str = "local_default") -> dict[str, Any]:
+        live, is_demo = self._require_live_or_demo(user_id=user_id)
         if is_demo:
             data = demo_mailbox.read_thread(thread_id)
             return {"mode": "demo", "is_demo": True, "thread": data}
@@ -326,9 +350,9 @@ class GmailService:
         return base64.urlsafe_b64encode(msg.as_bytes()).decode("utf-8")
 
     def create_draft(
-        self, to: str, subject: str, body: str, thread_id: Optional[str] = None
+        self, to: str, subject: str, body: str, thread_id: Optional[str] = None, user_id: str = "local_default"
     ) -> dict[str, Any]:
-        live, is_demo = self._require_live_or_demo()
+        live, is_demo = self._require_live_or_demo(user_id=user_id)
         if is_demo:
             draft = demo_mailbox.create_draft(to=to, subject=subject, body=body, thread_id=thread_id)
             return {"mode": "demo", "is_demo": True, "draft": draft}
@@ -355,8 +379,8 @@ class GmailService:
         except HttpError as exc:
             raise GmailAuthError(f"Failed to create Gmail draft: {exc}") from exc
 
-    def update_draft(self, draft_id: str, to: str, subject: str, body: str) -> dict[str, Any]:
-        live, is_demo = self._require_live_or_demo()
+    def update_draft(self, draft_id: str, to: str, subject: str, body: str, user_id: str = "local_default") -> dict[str, Any]:
+        live, is_demo = self._require_live_or_demo(user_id=user_id)
         if is_demo:
             draft = demo_mailbox.update_draft(draft_id=draft_id, to=to, subject=subject, body=body)
             return {"mode": "demo", "is_demo": True, "draft": draft}
@@ -384,8 +408,8 @@ class GmailService:
         except HttpError as exc:
             raise GmailAuthError(f"Failed to update Gmail draft: {exc}") from exc
 
-    def list_drafts(self, max_results: int = 10) -> dict[str, Any]:
-        live, is_demo = self._require_live_or_demo()
+    def list_drafts(self, max_results: int = 10, user_id: str = "local_default") -> dict[str, Any]:
+        live, is_demo = self._require_live_or_demo(user_id=user_id)
         if is_demo:
             return {"mode": "demo", "is_demo": True, "drafts": demo_mailbox.list_drafts()[:max_results]}
         try:
@@ -410,8 +434,8 @@ class GmailService:
         except HttpError as exc:
             raise GmailAuthError(f"Failed to list Gmail drafts: {exc}") from exc
 
-    def delete_draft(self, draft_id: str) -> dict[str, Any]:
-        live, is_demo = self._require_live_or_demo()
+    def delete_draft(self, draft_id: str, user_id: str = "local_default") -> dict[str, Any]:
+        live, is_demo = self._require_live_or_demo(user_id=user_id)
         if is_demo:
             ok = demo_mailbox.delete_draft(draft_id)
             return {"mode": "demo", "is_demo": True, "deleted": ok, "draftId": draft_id}
@@ -429,9 +453,10 @@ class GmailService:
         thread_id: Optional[str] = None,
         in_reply_to: Optional[str] = None,
         references: Optional[str] = None,
+        user_id: str = "local_default",
     ) -> dict[str, Any]:
         """Only invoked by the explicit user-confirmed action endpoint."""
-        live, is_demo = self._require_live_or_demo()
+        live, is_demo = self._require_live_or_demo(user_id=user_id)
         if is_demo:
             sent = demo_mailbox.send_message(to=to, subject=subject, body=body, thread_id=thread_id)
             return {"mode": "demo", "is_demo": True, "verified": True, "sent": sent}
@@ -490,8 +515,9 @@ class GmailService:
         message_or_thread_id: str,
         add_labels: Optional[list[str]] = None,
         remove_labels: Optional[list[str]] = None,
+        user_id: str = "local_default",
     ) -> dict[str, Any]:
-        live, is_demo = self._require_live_or_demo()
+        live, is_demo = self._require_live_or_demo(user_id=user_id)
         if is_demo:
             res = demo_mailbox.modify_labels(
                 thread_or_msg_id=message_or_thread_id,

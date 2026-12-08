@@ -1,0 +1,37 @@
+services:
+  - type: web
+    name: milo-companion-api
+    runtime: docker
+    plan: free
+    healthCheckPath: /health
+    envVars:
+      - key: MILO_ENV
+        value: production
+      - key: MILO_HOST
+        value: 0.0.0.0
+      - key: MILO_AI_PROVIDER
+        value: groq
+      - key: MILO_DEFAULT_MODEL
+        value: openai/gpt-oss-120b
+      - key: MILO_FALLBACK_MODEL
+        value: qwen/qwen3.8-27b
+      - key: MILO_DEMO_MODE
+        value: "false"
+      - key: MILO_ALLOW_EPHEMERAL_STORAGE
+        value: "true"
+      - key: MILO_PUBLIC_BASE_URL
+        sync: false
+      - key: MILO_SESSION_SECRET
+        generateValue: true
+      - key: MILO_ALLOWED_EXTENSION_IDS
+        sync: false
+      - key: GROQ_API_KEY
+        sync: false
+      - key: DATABASE_URL
+        sync: false
+      - key: GOOGLE_CLIENT_ID
+        sync: false
+      - key: GOOGLE_CLIENT_SECRET
+        sync: false
+      - key: GOOGLE_REDIRECT_URI
+        sync: false

@@ -128,7 +128,13 @@ class ContextualMemory:
         unique = list(dict.fromkeys(tokens))[:10]
         return " OR ".join(f'"{t}"' for t in unique)
 
-    def search(self, query: str, namespace: str | None = None, limit: int = 5) -> List[MemoryHit]:
+    def search(
+        self,
+        query: str,
+        namespace: str | None = None,
+        limit: int = 5,
+        user_id: str | None = None,
+    ) -> List[MemoryHit]:
         fts_q = self._build_fts_query(query)
         if not fts_q:
             return []
@@ -145,6 +151,19 @@ class ContextualMemory:
                     LIMIT ?
                     """,
                     (fts_q, namespace, int(limit)),
+                ).fetchall()
+            elif user_id:
+                rows = conn.execute(
+                    """
+                    SELECT r.record_id, r.namespace, r.source_path, r.content, r.updated_at,
+                           bm25(memory_fts) AS rank
+                    FROM memory_fts
+                    JOIN memory_records r ON memory_fts.record_id = r.record_id
+                    WHERE memory_fts MATCH ? AND r.namespace LIKE ?
+                    ORDER BY rank ASC
+                    LIMIT ?
+                    """,
+                    (fts_q, f"{user_id}:%", int(limit)),
                 ).fetchall()
             else:
                 rows = conn.execute(

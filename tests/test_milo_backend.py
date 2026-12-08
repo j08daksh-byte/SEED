@@ -527,7 +527,9 @@ def test_autonomy_multi_step_planner_dedup_memory_and_failure_reporting(client, 
 
     mock_ai = ScriptedMockProvider()
     orch = ChatOrchestrator(settings, db, mock_ai, GmailService(settings, db))
-    orch.memory.upsert("user_notes", "alex_skills", "Skills: Python, FastAPI, Chrome MV3, SQLite FTS5, token=gsk_secret1234567890abcdefgh")
+    orch.memory.upsert("local_default:user_notes", "alex_skills", "Skills: Python, FastAPI, Chrome MV3, SQLite FTS5, token=gsk_secret1234567890abcdefgh")
+    # Ensure another user cannot retrieve local_default's memory
+    assert orch.memory.search("FastAPI", user_id="usr_isolated_other") == []
 
     async def run_turn():
         chunks = []
@@ -667,4 +669,86 @@ def test_cto_gate_atomic_quota_free_eligibility_mail_isolation_and_receipts(clie
         assert st["demo_mode"] is False
     finally:
         settings.gmail_token_path = orig_token_path
+
+
+def test_production_startup_user_isolation_and_extension_build(client, monkeypatch, tmp_path):
+    import json
+    import shutil
+    import uuid
+    from backend.config import Settings
+    from scripts.build_extension import DIST_DIR, build_extension
+
+    # 1. Fail-closed production startup validation
+    bad_prod = Settings(
+        env="production",
+        public_base_url="http://127.0.0.1:8788",
+        session_secret="too-short",
+        allowed_extension_ids=[],
+        database_url="",
+        allow_ephemeral_storage=False,
+    )
+    errs = bad_prod.validate_production_startup()
+    assert len(errs) >= 4
+
+    good_prod = Settings(
+        env="production",
+        public_base_url="https://milo-companion-api.onrender.com",
+        session_secret="s" * 40,
+        allowed_extension_ids=["dadmlpnkgbcnlieacncnalilhfbgfiga"],
+        database_url="postgresql://user:pass@ep-demo.neon.tech/milo?sslmode=require",
+        google_client_id="cid",
+        google_client_secret="csec",
+        google_redirect_uri="https://milo-companion-api.onrender.com/api/v1/gmail/oauth/callback",
+    )
+    assert good_prod.validate_production_startup() == []
+
+    # 2. Per-user registration, login & strict cross-user data isolation
+    email_a = f"alice_{uuid.uuid4().hex[:6]}@example.test"
+    email_b = f"bob_{uuid.uuid4().hex[:6]}@example.test"
+    reg_a = client.post("/api/v1/auth/register", json={"email": email_a, "password": "StrongPassword123!"})
+    reg_b = client.post("/api/v1/auth/register", json={"email": email_b, "password": "StrongPassword456!"})
+    assert reg_a.status_code == 200
+    assert reg_b.status_code == 200
+    tok_a = reg_a.json()["access_token"]
+    tok_b = reg_b.json()["access_token"]
+
+    login_a = client.post("/api/v1/auth/login", json={"email": email_a, "password": "StrongPassword123!"})
+    assert login_a.status_code == 200
+
+    hdr_a = {"Authorization": f"Bearer {tok_a}"}
+    hdr_b = {"Authorization": f"Bearer {tok_b}"}
+    conv_a = client.post("/api/v1/conversations", json={"title": "Alice Private Chat"}, headers=hdr_a).json()["conversation"]
+    act_a = db.create_pending_action(
+        conv_a["id"],
+        "gmail_send",
+        {"to": "x@example.test", "subject": "Sub", "body": "Body", "mode": "demo", "account_email": "demo.alex@example-milo-sandbox.test"},
+        user_id=reg_a.json()["user_id"],
+    )
+
+    # Bob MUST NOT read/delete Alice's conversation or confirm/cancel Alice's pending action
+    assert client.get(f"/api/v1/conversations/{conv_a['id']}", headers=hdr_b).status_code == 404
+    assert client.delete(f"/api/v1/conversations/{conv_a['id']}", headers=hdr_b).status_code == 404
+    assert client.post(f"/api/v1/actions/{act_a['id']}/confirm", json={}, headers=hdr_b).status_code == 404
+    assert client.post(f"/api/v1/actions/{act_a['id']}/cancel", headers=hdr_b).status_code == 404
+
+    # 3. In production mode, shared X-MILO-Token & /pair are rejected while Bearer works
+    monkeypatch.setattr(settings, "env", "production")
+    assert client.get("/api/v1/conversations", headers={"X-MILO-Token": settings.api_token}).status_code == 401
+    assert client.post("/api/v1/auth/pair", json={"manual_token": settings.api_token}).status_code == 403
+    assert client.get("/api/v1/conversations", headers=hdr_a).status_code == 200
+
+    # 4. Production extension build strips localhost & pins HTTPS host_permissions
+    out_name = f"test_prod_build_{uuid.uuid4().hex[:6]}"
+    zip_p = build_extension(env="production", api_url="https://milo-companion-api.onrender.com", output_name=out_name)
+    try:
+        built_dir = DIST_DIR / out_name
+        built_manifest = json.loads((built_dir / "manifest.json").read_text(encoding="utf-8"))
+        built_cfg = (built_dir / "config.js").read_text(encoding="utf-8")
+        assert built_manifest["host_permissions"] == ["https://milo-companion-api.onrender.com/*"]
+        assert "127.0.0.1" not in built_cfg
+        assert '"production"' in built_cfg
+        assert zip_p.is_file()
+    finally:
+        shutil.rmtree(DIST_DIR / out_name, ignore_errors=True)
+        zip_p.unlink(missing_ok=True)
 

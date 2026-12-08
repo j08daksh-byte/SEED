@@ -44,6 +44,7 @@ Follow [docs/GOOGLE_CLOUD_SETUP.md](docs/GOOGLE_CLOUD_SETUP.md) to add your Goog
 - [Build Tracker](docs/BUILD_TRACKER.md)
 - [Reuse & Attribution Manifest](docs/REUSE_MANIFEST.md)
 - [Original MILO Integration Matrix](docs/MILO_INTEGRATION_MATRIX.md)
+- [Production Deployment Architecture & Guide](docs/PRODUCTION_DEPLOYMENT.md)
 
 ### Side Panel Previews
 | Home & Quick Actions | LinkedIn Lens + Email Confirmation |

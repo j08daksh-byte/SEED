@@ -151,11 +151,20 @@
       </div>
       <div class="drawer-body settings-body">
         <div class="setting-card">
-          <h3>Local Backend (127.0.0.1:8788)</h3>
+          <h3 id="setBackendHeading">Backend Connection</h3>
           <p id="setBackendNote" class="muted">Checking connection...</p>
-          <div class="row-gap">
-            <input id="inpManualToken" type="password" class="input-field" placeholder="Optional manual X-MILO-Token" />
+          <div id="localPairControls" class="row-gap">
+            <input id="inpManualToken" type="password" class="input-field" placeholder="Local X-MILO-Token (from start_milo.bat)" />
             <button id="btnPairBackend" class="btn-teal-sm">Pair Backend</button>
+          </div>
+          <div id="prodAuthControls" class="hidden" style="display:flex;flex-direction:column;gap:6px;">
+            <input id="inpAuthEmail" type="email" class="input-field" placeholder="Email address" />
+            <input id="inpAuthPassword" type="password" class="input-field" placeholder="Password (min 8 chars)" />
+            <div class="row-gap">
+              <button id="btnAuthLogin" class="btn-teal-sm">Sign In</button>
+              <button id="btnAuthRegister" class="btn-ghost-sm">Register</button>
+              <button id="btnAuthLogout" class="btn-ghost-sm hidden">Sign Out</button>
+            </div>
           </div>
         </div>
 
@@ -195,6 +204,7 @@
     </aside>
   </div>
 
+  <script src="config.js"></script>
   <script src="vendor/purify.min.js"></script>
   <script src="sidepanel.js"></script>
 </body>

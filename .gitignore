@@ -19,6 +19,7 @@ backend/data/
 *.sqlite
 *.sqlite3
 .milo_token
+.milo_session_secret
 
 # Python
 __pycache__/

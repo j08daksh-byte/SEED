@@ -512,11 +512,13 @@ class ChatOrchestrator:
         attached_document: Optional[dict[str, Any]] = None,
         screenshot_attached: bool = False,
         model_override: Optional[str] = None,
+        user_id: str = "local_default",
     ) -> AsyncIterator[str]:
         conv = self.db.get_or_create_conversation(
             conversation_id=conversation_id,
             title_hint=user_message.strip()[:55] or "New Chat",
             language_pref=language_pref,
+            user_id=user_id,
         )
         conv_id = conv["id"]
         if conv["title"] == "New Chat" and user_message.strip():
@@ -565,11 +567,11 @@ class ChatOrchestrator:
             )
             return
 
-        # Sanitize page context if present and index into local FTS5 memory
+        # Sanitize page context if present and index into user-scoped local FTS5 memory
         sanitized_page = sanitize_page_context(page_context)
         if sanitized_page and sanitized_page.url:
             self.memory.upsert(
-                namespace="page_lens",
+                namespace=f"{user_id}:page_lens",
                 source_path=sanitized_page.url,
                 content=f"Title: {sanitized_page.title}\nURL: {sanitized_page.url}\n{sanitized_page.wrapped_text[:3500]}",
             )
@@ -583,7 +585,7 @@ class ChatOrchestrator:
                 },
             )
 
-        gmail_status = self.gmail.get_status()
+        gmail_status = self.gmail.get_status(user_id=user_id)
         caps = self.ai.capabilities()
         system_prompt = _build_system_prompt(
             language_pref=language_pref,
@@ -630,7 +632,7 @@ class ChatOrchestrator:
         if attached_document and attached_document.get("extracted_text"):
             doc_name = str(attached_document.get("filename") or "uploaded_document")
             doc_text = sanitize_text(str(attached_document.get("extracted_text") or ""))[:8000]
-            self.memory.upsert("documents", doc_name, doc_text[:3500])
+            self.memory.upsert(f"{user_id}:documents", doc_name, doc_text[:3500])
             current_user_content = (
                 f"<ATTACHED_DOCUMENT name=\"{doc_name}\" kind=\"{attached_document.get('kind', 'text')}\">\n"
                 f"{doc_text}\n</ATTACHED_DOCUMENT>\n\n{current_user_content}"
@@ -643,7 +645,7 @@ class ChatOrchestrator:
             current_user_content = f"{sanitized_page.wrapped_text}{form_hint}\n\nUSER REQUEST:\n{current_user_content}"
         else:
             # Privacy-safe automatic relevant memory retrieval (user_notes, documents, page_lens) without bloating context
-            mem_hits = self.memory.search(user_message, limit=2)
+            mem_hits = self.memory.search(user_message, limit=2, user_id=user_id)
             if mem_hits:
                 mem_lines = [
                     f"- [{h.namespace}:{h.source_path}] {escape_retrieved_tags(sanitize_text(h.content[:350]))}"
@@ -783,6 +785,7 @@ class ChatOrchestrator:
                         conv_id=conv_id,
                         page_context=page_context,
                         gmail_status=gmail_status,
+                        user_id=user_id,
                     )
                     if tc.name in ("gmail_search", "gmail_read_thread") and tool_output.get("ok"):
                         has_email_context = True
@@ -853,6 +856,7 @@ class ChatOrchestrator:
         conv_id: str,
         page_context: Optional[dict[str, Any]],
         gmail_status: dict[str, Any],
+        user_id: str = "local_default",
     ) -> tuple[dict[str, Any], list[dict[str, Any]], list[dict[str, Any]]]:
         try:
             args = json.loads(tc.arguments_json or "{}")
@@ -885,7 +889,7 @@ class ChatOrchestrator:
             "gmail_modify_labels",
         }
         # Re-read live gmail status at actual execution boundary
-        gmail_status = self.gmail.get_status()
+        gmail_status = self.gmail.get_status(user_id=user_id)
         bound_mode = gmail_status.get("mode", "demo")
         bound_email = gmail_status.get("email")
 
@@ -928,6 +932,7 @@ class ChatOrchestrator:
                     self.gmail.search_messages(
                         query=str(args.get("query") or "in:inbox"),
                         max_results=int(args.get("max_results") or 8),
+                        user_id=user_id,
                     )
                 )
                 count = len(res.get("results", []))
@@ -942,7 +947,7 @@ class ChatOrchestrator:
                 return {**res, "ok": True, "summary": f"Found {count} thread(s)"}, cards, sources
 
             if tc.name == "gmail_read_thread":
-                res = sanitize_email_context(self.gmail.read_thread(str(args.get("thread_id") or "")))
+                res = sanitize_email_context(self.gmail.read_thread(str(args.get("thread_id") or ""), user_id=user_id))
                 thread = res.get("thread", {})
                 return (
                     {**res, "ok": True, "summary": f"Read thread: {thread.get('subject', '')[:60]}"},
@@ -951,7 +956,7 @@ class ChatOrchestrator:
                 )
 
             if tc.name == "gmail_list_drafts":
-                res = self.gmail.list_drafts(max_results=int(args.get("max_results") or 10))
+                res = self.gmail.list_drafts(max_results=int(args.get("max_results") or 10), user_id=user_id)
                 return {**res, "ok": True, "summary": f"Listed {len(res.get('drafts', []))} draft(s)"}, cards, sources
 
             if tc.name == "gmail_update_draft":
@@ -960,6 +965,7 @@ class ChatOrchestrator:
                     to=str(args.get("to") or "").strip(),
                     subject=str(args.get("subject") or "").strip(),
                     body=str(args.get("body") or "").strip(),
+                    user_id=user_id,
                 )
                 return {**res, "ok": True, "summary": f"Updated draft ({args.get('draft_id')})"}, cards, sources
 
@@ -968,7 +974,7 @@ class ChatOrchestrator:
                 subject = str(args.get("subject") or "").strip()
                 body = str(args.get("body") or "").strip()
                 thread_id = args.get("thread_id")
-                res = self.gmail.create_draft(to=to, subject=subject, body=body, thread_id=thread_id)
+                res = self.gmail.create_draft(to=to, subject=subject, body=body, thread_id=thread_id, user_id=user_id)
                 draft = res.get("draft", {})
                 action_payload = {
                     "to": to,
@@ -986,6 +992,7 @@ class ChatOrchestrator:
                     conversation_id=conv_id,
                     action_type="gmail_send",
                     payload=action_payload,
+                    user_id=user_id,
                 )
                 cards.append(
                     {
@@ -1028,6 +1035,7 @@ class ChatOrchestrator:
                     conversation_id=conv_id,
                     action_type="gmail_send",
                     payload=action_payload,
+                    user_id=user_id,
                 )
                 cards.append(
                     {
@@ -1076,6 +1084,7 @@ class ChatOrchestrator:
                     conversation_id=conv_id,
                     action_type="gmail_modify_labels",
                     payload=action_payload,
+                    user_id=user_id,
                 )
                 cards.append(
                     {
@@ -1156,7 +1165,7 @@ class ChatOrchestrator:
 
             if tc.name == "memory_search":
                 q = str(args.get("query") or "")
-                hits = self.memory.search(query=q, limit=5)
+                hits = self.memory.search(query=q, limit=5, user_id=user_id)
                 return (
                     {
                         "ok": True,
@@ -1178,7 +1187,7 @@ class ChatOrchestrator:
             if tc.name == "memory_save_note":
                 title = str(args.get("title") or "note").strip()
                 content = str(args.get("content") or "").strip()
-                written = self.memory.upsert(namespace="user_notes", source_path=title, content=content)
+                written = self.memory.upsert(namespace=f"{user_id}:user_notes", source_path=title, content=content)
                 return (
                     {
                         "ok": True,

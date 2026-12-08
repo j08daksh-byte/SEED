@@ -42,8 +42,21 @@ class Database:
         with self.connect() as conn:
             conn.executescript(
                 """
+                CREATE TABLE IF NOT EXISTS schema_migrations (
+                    version TEXT PRIMARY KEY,
+                    applied_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS users (
+                    id TEXT PRIMARY KEY,
+                    email TEXT UNIQUE NOT NULL,
+                    password_hash TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                );
+
                 CREATE TABLE IF NOT EXISTS conversations (
                     id TEXT PRIMARY KEY,
+                    user_id TEXT NOT NULL DEFAULT 'local_default',
                     title TEXT NOT NULL,
                     language_pref TEXT NOT NULL DEFAULT 'auto',
                     created_at TEXT NOT NULL,
@@ -145,6 +158,42 @@ class Database:
             if "context_meta_json" not in msg_cols:
                 conn.execute("ALTER TABLE messages ADD COLUMN context_meta_json TEXT")
 
+            # Migration 002: multi-user isolation columns across stateful tables
+            for tbl in ("conversations", "pending_actions", "reminders", "tasks", "oauth_states"):
+                t_cols = {row["name"] for row in conn.execute(f"PRAGMA table_info({tbl})").fetchall()}
+                if "user_id" not in t_cols:
+                    conn.execute(f"ALTER TABLE {tbl} ADD COLUMN user_id TEXT NOT NULL DEFAULT 'local_default'")
+
+            now_mig = _utc_now()
+            conn.execute(
+                "INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES ('001_initial', ?)",
+                (now_mig,),
+            )
+            conn.execute(
+                "INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES ('002_user_isolation', ?)",
+                (now_mig,),
+            )
+
+    # --- Users (Production Multi-User Isolation) ---
+    def create_user(self, email: str, password_hash: str) -> dict[str, Any]:
+        uid = f"usr_{uuid.uuid4().hex[:12]}"
+        now = _utc_now()
+        clean_email = email.strip().lower()
+        with self.connect() as conn:
+            conn.execute(
+                "INSERT INTO users (id, email, password_hash, created_at) VALUES (?, ?, ?, ?)",
+                (uid, clean_email, password_hash, now),
+            )
+        return {"id": uid, "email": clean_email, "created_at": now}
+
+    def get_user_by_email(self, email: str) -> Optional[dict[str, Any]]:
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT id, email, password_hash, created_at FROM users WHERE email = ?",
+                (email.strip().lower(),),
+            ).fetchone()
+            return dict(row) if row else None
+
     # --- Settings ---
     def get_setting(self, key: str, default: Optional[str] = None) -> Optional[str]:
         with self.connect() as conn:
@@ -170,19 +219,22 @@ class Database:
         return val.lower() in ("1", "true", "yes")
 
     # --- Conversations & Messages ---
-    def create_conversation(self, title: str = "New Chat", language_pref: str = "auto") -> dict[str, Any]:
+    def create_conversation(
+        self, title: str = "New Chat", language_pref: str = "auto", user_id: str = "local_default"
+    ) -> dict[str, Any]:
         conv_id = str(uuid.uuid4())
         now = _utc_now()
         with self.connect() as conn:
             conn.execute(
                 """
-                INSERT INTO conversations (id, title, language_pref, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?)
+                INSERT INTO conversations (id, user_id, title, language_pref, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?)
                 """,
-                (conv_id, title[:120], language_pref, now, now),
+                (conv_id, user_id, title[:120], language_pref, now, now),
             )
         return {
             "id": conv_id,
+            "user_id": user_id,
             "title": title[:120],
             "language_pref": language_pref,
             "created_at": now,
@@ -190,35 +242,48 @@ class Database:
         }
 
     def get_or_create_conversation(
-        self, conversation_id: Optional[str], title_hint: str = "New Chat", language_pref: str = "auto"
+        self,
+        conversation_id: Optional[str],
+        title_hint: str = "New Chat",
+        language_pref: str = "auto",
+        user_id: str = "local_default",
     ) -> dict[str, Any]:
         if conversation_id:
-            existing = self.get_conversation(conversation_id)
+            existing = self.get_conversation(conversation_id, user_id=user_id)
             if existing:
                 return existing
-        return self.create_conversation(title=title_hint, language_pref=language_pref)
+        return self.create_conversation(title=title_hint, language_pref=language_pref, user_id=user_id)
 
-    def get_conversation(self, conversation_id: str) -> Optional[dict[str, Any]]:
+    def get_conversation(
+        self, conversation_id: str, user_id: Optional[str] = None
+    ) -> Optional[dict[str, Any]]:
         with self.connect() as conn:
-            row = conn.execute(
-                "SELECT id, title, language_pref, created_at, updated_at FROM conversations WHERE id = ?",
-                (conversation_id,),
-            ).fetchone()
+            if user_id:
+                row = conn.execute(
+                    "SELECT id, user_id, title, language_pref, created_at, updated_at FROM conversations WHERE id = ? AND user_id = ?",
+                    (conversation_id, user_id),
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    "SELECT id, user_id, title, language_pref, created_at, updated_at FROM conversations WHERE id = ?",
+                    (conversation_id,),
+                ).fetchone()
             return dict(row) if row else None
 
-    def list_conversations(self, limit: int = 30) -> list[dict[str, Any]]:
+    def list_conversations(self, limit: int = 30, user_id: str = "local_default") -> list[dict[str, Any]]:
         with self.connect() as conn:
             rows = conn.execute(
                 """
-                SELECT c.id, c.title, c.language_pref, c.created_at, c.updated_at,
+                SELECT c.id, c.user_id, c.title, c.language_pref, c.created_at, c.updated_at,
                        COUNT(m.id) AS message_count
                 FROM conversations c
                 LEFT JOIN messages m ON m.conversation_id = c.id
+                WHERE c.user_id = ?
                 GROUP BY c.id
                 ORDER BY c.updated_at DESC
                 LIMIT ?
                 """,
-                (limit,),
+                (user_id, limit),
             ).fetchall()
             return [dict(r) for r in rows]
 
@@ -229,9 +294,15 @@ class Database:
                 (title[:120], _utc_now(), conversation_id),
             )
 
-    def delete_conversation(self, conversation_id: str) -> bool:
+    def delete_conversation(self, conversation_id: str, user_id: Optional[str] = None) -> bool:
         with self.connect() as conn:
-            cur = conn.execute("DELETE FROM conversations WHERE id = ?", (conversation_id,))
+            if user_id:
+                cur = conn.execute(
+                    "DELETE FROM conversations WHERE id = ? AND user_id = ?",
+                    (conversation_id, user_id),
+                )
+            else:
+                cur = conn.execute("DELETE FROM conversations WHERE id = ?", (conversation_id,))
             return cur.rowcount > 0
 
     def add_message(
@@ -317,6 +388,7 @@ class Database:
         action_type: str,
         payload: dict[str, Any],
         ttl_minutes: int = 15,
+        user_id: str = "local_default",
     ) -> dict[str, Any]:
         from datetime import timedelta
 
@@ -328,13 +400,14 @@ class Database:
         with self.connect() as conn:
             conn.execute(
                 """
-                INSERT INTO pending_actions (id, conversation_id, action_type, payload_json, status, idempotency_key, created_at, expires_at)
-                VALUES (?, ?, ?, ?, 'pending', ?, ?, ?)
+                INSERT INTO pending_actions (id, user_id, conversation_id, action_type, payload_json, status, idempotency_key, created_at, expires_at)
+                VALUES (?, ?, ?, ?, ?, 'pending', ?, ?, ?)
                 """,
-                (action_id, conversation_id, action_type, json.dumps(payload), idempotency_key, now, expires_at),
+                (action_id, user_id, conversation_id, action_type, json.dumps(payload), idempotency_key, now, expires_at),
             )
         return {
             "id": action_id,
+            "user_id": user_id,
             "conversation_id": conversation_id,
             "action_type": action_type,
             "payload": payload,
@@ -344,16 +417,23 @@ class Database:
             "expires_at": expires_at,
         }
 
-    def get_pending_action(self, action_id: str) -> Optional[dict[str, Any]]:
+    def get_pending_action(self, action_id: str, user_id: Optional[str] = None) -> Optional[dict[str, Any]]:
         with self.connect() as conn:
-            row = conn.execute(
-                "SELECT * FROM pending_actions WHERE id = ?",
-                (action_id,),
-            ).fetchone()
+            if user_id:
+                row = conn.execute(
+                    "SELECT * FROM pending_actions WHERE id = ? AND user_id = ?",
+                    (action_id, user_id),
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    "SELECT * FROM pending_actions WHERE id = ?",
+                    (action_id,),
+                ).fetchone()
             if not row:
                 return None
             return {
                 "id": row["id"],
+                "user_id": row["user_id"] if "user_id" in row.keys() else "local_default",
                 "conversation_id": row["conversation_id"],
                 "action_type": row["action_type"],
                 "payload": json.loads(row["payload_json"]),
@@ -409,16 +489,18 @@ class Database:
             return cur.rowcount == 1
 
     # --- OAuth States ---
-    def save_oauth_state(self, state: str, code_verifier: Optional[str]) -> None:
+    def save_oauth_state(
+        self, state: str, code_verifier: Optional[str], user_id: str = "local_default"
+    ) -> None:
         with self.connect() as conn:
             conn.execute(
-                "INSERT OR REPLACE INTO oauth_states (state, code_verifier, created_at) VALUES (?, ?, ?)",
-                (state, code_verifier, _utc_now()),
+                "INSERT OR REPLACE INTO oauth_states (state, user_id, code_verifier, created_at) VALUES (?, ?, ?, ?)",
+                (state, user_id, code_verifier, _utc_now()),
             )
 
     def pop_oauth_state(self, state: str) -> Optional[dict[str, Any]]:
         with self.connect() as conn:
-            row = conn.execute("SELECT state, code_verifier, created_at FROM oauth_states WHERE state = ?", (state,)).fetchone()
+            row = conn.execute("SELECT state, user_id, code_verifier, created_at FROM oauth_states WHERE state = ?", (state,)).fetchone()
             if not row:
                 return None
             conn.execute("DELETE FROM oauth_states WHERE state = ?", (state,))

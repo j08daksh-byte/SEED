@@ -7,6 +7,7 @@ import hashlib
 import json
 import re
 import secrets
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
@@ -21,6 +22,13 @@ from pydantic import BaseModel, Field
 from backend.ai.registry import get_ai_provider
 from backend.config import settings
 from backend.db import Database
+from backend.services.auth_service import (
+    AuthenticatedUser,
+    hash_password,
+    issue_session_token,
+    verify_password,
+    verify_session_token,
+)
 from backend.services.capability_registry import get_capability_catalog
 from backend.services.document_service import EXPORTS_DIR, extract_uploaded_document
 from backend.services.gmail_service import GmailAuthError, GmailService
@@ -33,19 +41,33 @@ ai_provider = get_ai_provider(settings)
 gmail_service = GmailService(settings, db)
 orchestrator = ChatOrchestrator(settings, db, ai_provider, gmail_service)
 
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    startup_errors = settings.validate_production_startup()
+    if startup_errors:
+        raise RuntimeError("MILO production startup validation failed: " + " | ".join(startup_errors))
+    yield
+
+
 app = FastAPI(
-    title="MILO Hackathon Edition Backend",
-    version="1.0.0",
-    description="Local-first FastAPI backend for MILO Chrome MV3 Side Panel Companion.",
+    title="MILO Companion Backend",
+    version="1.1.0",
+    description="Dual-mode (local/production) FastAPI backend for MILO MV3 Side Panel Companion.",
+    lifespan=lifespan,
 )
 
 
 def _is_allowed_origin(origin: Optional[str]) -> bool:
     if not origin:
         return True
-    if origin in ("http://127.0.0.1:8788", "http://localhost:8788"):
+    if not settings.is_production() and origin in ("http://127.0.0.1:8788", "http://localhost:8788"):
+        return True
+    if settings.public_base_url and origin == settings.public_base_url:
         return True
     if origin.startswith("chrome-extension://"):
+        if settings.is_production() and not settings.allowed_extension_ids:
+            return False
         if not settings.allowed_extension_ids:
             return True
         ext_id = origin.replace("chrome-extension://", "").split("/")[0]
@@ -55,33 +77,59 @@ def _is_allowed_origin(origin: Optional[str]) -> bool:
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origin_regex=r"^(chrome-extension://[a-z]{32}|http://(127\.0\.0\.1|localhost):8788)$",
+    allow_origin_regex=r"^(chrome-extension://[a-z]{32}|https://[a-zA-Z0-9.-]+(:\d+)?|http://(127\.0\.0\.1|localhost):8788)$",
     allow_credentials=False,
     allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
-    allow_headers=["Content-Type", "X-MILO-Token"],
+    allow_headers=["Content-Type", "X-MILO-Token", "Authorization"],
 )
 
 
 def require_auth(
     request: Request,
+    authorization: Optional[str] = Header(default=None, alias="Authorization"),
     x_milo_token: Optional[str] = Header(default=None, alias="X-MILO-Token"),
-) -> None:
+) -> AuthenticatedUser:
     origin = request.headers.get("origin")
     if origin and not _is_allowed_origin(origin):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Origin not allowed by MILO local backend policy.",
+            detail="Origin not allowed by MILO backend policy.",
         )
-    if not x_milo_token or not secrets.compare_digest(x_milo_token, settings.api_token):
+
+    # 1. Per-user signed Bearer session token (required in production; also accepted locally)
+    if authorization and authorization.lower().startswith("bearer "):
+        raw_jwt = authorization.split(" ", 1)[1].strip()
+        user = verify_session_token(raw_jwt, settings.session_secret)
+        if user is not None:
+            return user
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or expired Bearer session token.",
+        )
+
+    # 2. Local loopback X-MILO-Token (STRICTLY disabled in production mode)
+    if settings.is_production():
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Production mode requires a signed per-user Authorization: Bearer token.",
+        )
+
+    if not settings.api_token or not x_milo_token or not secrets.compare_digest(x_milo_token, settings.api_token):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Missing or invalid X-MILO-Token. Pair the extension in Settings.",
         )
+    return AuthenticatedUser(user_id="local_default", email="local@milo.localhost", auth_mode="local_token")
 
 
 # --- Request Models ---
 class PairRequest(BaseModel):
     manual_token: Optional[str] = None
+
+
+class UserAuthRequest(BaseModel):
+    email: str = Field(..., min_length=3, max_length=200)
+    password: str = Field(..., min_length=8, max_length=128)
 
 
 class PreferencesUpdate(BaseModel):
@@ -137,7 +185,8 @@ def health() -> dict[str, Any]:
     caps = ai_provider.capabilities()
     return {
         "status": "ok",
-        "service": "milo-hackathon-backend",
+        "service": "milo-companion-backend",
+        "env": settings.env,
         "port": settings.port,
         "ai_configured": caps.configured,
         "provider": caps.provider_name,
@@ -150,18 +199,53 @@ def health() -> dict[str, Any]:
 @app.get("/api/v1/auth/pairing-info")
 def pairing_info() -> dict[str, Any]:
     return {
+        "env": settings.env,
+        "auth_mode": "bearer_user_session" if settings.is_production() else "local_token",
         "pairing_required": True,
         "allowed_extension_ids_configured": bool(settings.allowed_extension_ids),
-        "token_file_hint": "backend/data/.milo_token",
+        "token_file_hint": None if settings.is_production() else "backend/data/.milo_token",
     }
+
+
+@app.post("/api/v1/auth/register")
+def register_user(request: Request, body: UserAuthRequest) -> dict[str, Any]:
+    origin = request.headers.get("origin")
+    if origin and not _is_allowed_origin(origin):
+        raise HTTPException(status_code=403, detail="Origin not allowed.")
+    _, parsed_addr = parseaddr(body.email.strip())
+    if not parsed_addr or not re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", parsed_addr):
+        raise HTTPException(status_code=400, detail="Valid email address required.")
+    if db.get_user_by_email(parsed_addr):
+        raise HTTPException(status_code=409, detail="Account already exists for this email.")
+    user = db.create_user(parsed_addr, hash_password(body.password))
+    token = issue_session_token(user["id"], user["email"], settings.session_secret)
+    db.log_event("user_registered", {"user_id": user["id"]})
+    return {"user_id": user["id"], "email": user["email"], "access_token": token, "token_type": "bearer"}
+
+
+@app.post("/api/v1/auth/login")
+def login_user(request: Request, body: UserAuthRequest) -> dict[str, Any]:
+    origin = request.headers.get("origin")
+    if origin and not _is_allowed_origin(origin):
+        raise HTTPException(status_code=403, detail="Origin not allowed.")
+    user = db.get_user_by_email(body.email)
+    if not user or not verify_password(body.password, user["password_hash"]):
+        raise HTTPException(status_code=401, detail="Invalid email or password.")
+    token = issue_session_token(user["id"], user["email"], settings.session_secret)
+    db.log_event("user_logged_in", {"user_id": user["id"]})
+    return {"user_id": user["id"], "email": user["email"], "access_token": token, "token_type": "bearer"}
 
 
 @app.post("/api/v1/auth/pair")
 def pair_extension(request: Request, body: PairRequest) -> dict[str, Any]:
     """
-    Pair ONLY when caller presents the local backend token OR originates from an
-    explicitly allowlisted chrome-extension://<id> in MILO_ALLOWED_EXTENSION_IDS.
+    Local-only single-user pairing. Disabled in production mode (use /api/v1/auth/register or /login).
     """
+    if settings.is_production():
+        raise HTTPException(
+            status_code=403,
+            detail="Shared token pairing is disabled in production. Sign in via /api/v1/auth/login or /register.",
+        )
     origin = request.headers.get("origin") or ""
     if body.manual_token:
         if not secrets.compare_digest(body.manual_token.strip(), settings.api_token):
@@ -187,11 +271,14 @@ def pair_extension(request: Request, body: PairRequest) -> dict[str, Any]:
 
 
 # --- Authenticated Config & Status ---
-@app.get("/api/v1/config/status", dependencies=[Depends(require_auth)])
-async def config_status() -> dict[str, Any]:
+@app.get("/api/v1/config/status")
+async def config_status(user: AuthenticatedUser = Depends(require_auth)) -> dict[str, Any]:
     caps = ai_provider.capabilities()
-    gmail_status = gmail_service.get_status()
+    gmail_status = gmail_service.get_status(user_id=user.user_id)
+    c_key, _ = gmail_service._consent_keys(user.user_id)
     return {
+        "user": {"user_id": user.user_id, "email": user.email, "auth_mode": user.auth_mode},
+        "env": settings.env,
         "ai": {
             "provider": caps.provider_name,
             "configured": caps.configured,
@@ -205,24 +292,25 @@ async def config_status() -> dict[str, Any]:
         },
         "gmail": gmail_status,
         "preferences": {
-            "mailbox_ai_consent": db.get_bool_setting("mailbox_ai_consent", False),
-            "demo_mode": db.get_bool_setting("demo_mode", settings.demo_mode_default),
+            "mailbox_ai_consent": db.get_bool_setting(c_key, False),
+            "demo_mode": gmail_service.is_demo_enabled(),
             "preferred_language": db.get_setting("preferred_language", "auto"),
             "active_model": db.get_setting("active_model") or settings.default_model,
         },
     }
 
 
-@app.post("/api/v1/config/preferences", dependencies=[Depends(require_auth)])
-def update_preferences(body: PreferencesUpdate) -> dict[str, Any]:
+@app.post("/api/v1/config/preferences")
+def update_preferences(body: PreferencesUpdate, user: AuthenticatedUser = Depends(require_auth)) -> dict[str, Any]:
     if body.mailbox_ai_consent is not None:
-        gmail_stat = gmail_service.get_status()
-        db.set_setting("mailbox_ai_consent", "true" if body.mailbox_ai_consent else "false")
+        gmail_stat = gmail_service.get_status(user_id=user.user_id)
+        c_key, e_key = gmail_service._consent_keys(user.user_id)
+        db.set_setting(c_key, "true" if body.mailbox_ai_consent else "false")
         if body.mailbox_ai_consent and gmail_stat.get("email"):
-            db.set_setting("mailbox_ai_consent_email", str(gmail_stat["email"]))
+            db.set_setting(e_key, str(gmail_stat["email"]))
         db.log_event(
             "mailbox_ai_consent_updated",
-            {"consent": body.mailbox_ai_consent, "email": gmail_stat.get("email")},
+            {"user_id": user.user_id, "consent": body.mailbox_ai_consent, "email": gmail_stat.get("email")},
         )
     if body.demo_mode is not None:
         db.set_setting("demo_mode", "true" if body.demo_mode else "false")
@@ -230,7 +318,7 @@ def update_preferences(body: PreferencesUpdate) -> dict[str, Any]:
         db.set_setting("preferred_language", body.preferred_language)
     if body.active_model is not None and body.active_model.strip():
         db.set_setting("active_model", body.active_model.strip())
-    if body.groq_api_key is not None and body.groq_api_key.strip():
+    if body.groq_api_key is not None and body.groq_api_key.strip() and not settings.is_production():
         settings.set_runtime_groq_key(body.groq_api_key, persist_env=True)
         db.log_event("groq_key_updated", {"configured": True})
     return {"updated": True}
@@ -246,35 +334,35 @@ async def list_ai_models() -> dict[str, Any]:
 
 
 # --- Conversations ---
-@app.get("/api/v1/conversations", dependencies=[Depends(require_auth)])
-def list_conversations() -> dict[str, Any]:
-    return {"conversations": db.list_conversations(limit=30)}
+@app.get("/api/v1/conversations")
+def list_conversations(user: AuthenticatedUser = Depends(require_auth)) -> dict[str, Any]:
+    return {"conversations": db.list_conversations(limit=30, user_id=user.user_id)}
 
 
-@app.post("/api/v1/conversations", dependencies=[Depends(require_auth)])
-def create_conversation(body: CreateConversationRequest) -> dict[str, Any]:
-    return {"conversation": db.create_conversation(title=body.title, language_pref=body.language_pref)}
+@app.post("/api/v1/conversations")
+def create_conversation(body: CreateConversationRequest, user: AuthenticatedUser = Depends(require_auth)) -> dict[str, Any]:
+    return {"conversation": db.create_conversation(title=body.title, language_pref=body.language_pref, user_id=user.user_id)}
 
 
-@app.get("/api/v1/conversations/{conversation_id}", dependencies=[Depends(require_auth)])
-def get_conversation(conversation_id: str) -> dict[str, Any]:
-    conv = db.get_conversation(conversation_id)
+@app.get("/api/v1/conversations/{conversation_id}")
+def get_conversation(conversation_id: str, user: AuthenticatedUser = Depends(require_auth)) -> dict[str, Any]:
+    conv = db.get_conversation(conversation_id, user_id=user.user_id)
     if not conv:
         raise HTTPException(status_code=404, detail="Conversation not found")
     return {"conversation": conv, "messages": db.get_messages(conversation_id, limit=60)}
 
 
-@app.delete("/api/v1/conversations/{conversation_id}", dependencies=[Depends(require_auth)])
-def delete_conversation(conversation_id: str) -> dict[str, Any]:
-    deleted = db.delete_conversation(conversation_id)
+@app.delete("/api/v1/conversations/{conversation_id}")
+def delete_conversation(conversation_id: str, user: AuthenticatedUser = Depends(require_auth)) -> dict[str, Any]:
+    deleted = db.delete_conversation(conversation_id, user_id=user.user_id)
     if not deleted:
         raise HTTPException(status_code=404, detail="Conversation not found")
     return {"deleted": True}
 
 
 # --- Streaming Chat & Tool Orchestration ---
-@app.post("/api/v1/chat/stream", dependencies=[Depends(require_auth)])
-async def chat_stream(body: ChatStreamRequest) -> StreamingResponse:
+@app.post("/api/v1/chat/stream")
+async def chat_stream(body: ChatStreamRequest, user: AuthenticatedUser = Depends(require_auth)) -> StreamingResponse:
     generator = orchestrator.stream_turn(
         conversation_id=body.conversation_id,
         user_message=body.message,
@@ -283,6 +371,7 @@ async def chat_stream(body: ChatStreamRequest) -> StreamingResponse:
         attached_document=body.attached_document,
         screenshot_attached=body.screenshot_attached,
         model_override=body.model_override,
+        user_id=user.user_id,
     )
     return StreamingResponse(
         generator,
@@ -296,9 +385,13 @@ async def chat_stream(body: ChatStreamRequest) -> StreamingResponse:
 
 
 # --- Pending Action Confirmation (Prevents Duplicate Sends) ---
-@app.post("/api/v1/actions/{action_id}/confirm", dependencies=[Depends(require_auth)])
-def confirm_action(action_id: str, body: ConfirmActionRequest) -> dict[str, Any]:
-    existing = db.get_pending_action(action_id)
+@app.post("/api/v1/actions/{action_id}/confirm")
+def confirm_action(
+    action_id: str,
+    body: ConfirmActionRequest,
+    user: AuthenticatedUser = Depends(require_auth),
+) -> dict[str, Any]:
+    existing = db.get_pending_action(action_id, user_id=user.user_id)
     if not existing:
         raise HTTPException(status_code=404, detail="Action not found")
     if existing["status"] == "completed":
@@ -324,7 +417,7 @@ def confirm_action(action_id: str, body: ConfirmActionRequest) -> dict[str, Any]
 
     # Revalidate original account, live/demo mode, and authorization before claiming (fail closed!)
     payload_preview = dict(existing["payload"])
-    current_gmail = gmail_service.get_status()
+    current_gmail = gmail_service.get_status(user_id=user.user_id)
     bound_mode = payload_preview.get("mode")
     bound_email = payload_preview.get("account_email")
     current_mode = current_gmail.get("mode")
@@ -420,6 +513,7 @@ def confirm_action(action_id: str, body: ConfirmActionRequest) -> dict[str, Any]
                         to=final_to,
                         subject=final_subject,
                         body=final_body,
+                        user_id=user.user_id,
                     )
                 else:
                     res = gmail_service.create_draft(
@@ -427,6 +521,7 @@ def confirm_action(action_id: str, body: ConfirmActionRequest) -> dict[str, Any]
                         subject=final_subject,
                         body=final_body,
                         thread_id=payload.get("thread_id"),
+                        user_id=user.user_id,
                     )
                 db.complete_pending_action(action_id, "pending", res, updated_payload=updated_payload)
                 return {"status": "draft_saved", "action_id": action_id, "result": res}
@@ -437,6 +532,7 @@ def confirm_action(action_id: str, body: ConfirmActionRequest) -> dict[str, Any]
                 body=final_body,
                 thread_id=payload.get("thread_id"),
                 in_reply_to=payload.get("in_reply_to"),
+                user_id=user.user_id,
             )
             sent_obj = res.get("sent") or {}
             receipt_hash = hashlib.sha256(
@@ -480,6 +576,7 @@ def confirm_action(action_id: str, body: ConfirmActionRequest) -> dict[str, Any]
                 message_or_thread_id=payload["message_or_thread_id"],
                 add_labels=payload.get("add_labels"),
                 remove_labels=payload.get("remove_labels"),
+                user_id=user.user_id,
             )
             db.complete_pending_action(action_id, "completed", res)
             db.log_event("gmail_labels_confirmed", {"action_id": action_id, "mode": res.get("mode")})
@@ -492,24 +589,27 @@ def confirm_action(action_id: str, body: ConfirmActionRequest) -> dict[str, Any]
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
-@app.post("/api/v1/actions/{action_id}/cancel", dependencies=[Depends(require_auth)])
-def cancel_action(action_id: str) -> dict[str, Any]:
+@app.post("/api/v1/actions/{action_id}/cancel")
+def cancel_action(action_id: str, user: AuthenticatedUser = Depends(require_auth)) -> dict[str, Any]:
+    existing = db.get_pending_action(action_id, user_id=user.user_id)
+    if not existing:
+        raise HTTPException(status_code=404, detail="Pending action not found.")
     ok = db.cancel_pending_action(action_id)
     if not ok:
-        raise HTTPException(status_code=404, detail="Pending action not found or already finalized.")
+        raise HTTPException(status_code=409, detail="Pending action already finalized.")
     return {"status": "cancelled", "action_id": action_id}
 
 
 # --- Gmail OAuth Routes ---
-@app.get("/api/v1/gmail/status", dependencies=[Depends(require_auth)])
-def gmail_status() -> dict[str, Any]:
-    return gmail_service.get_status()
+@app.get("/api/v1/gmail/status")
+def gmail_status(user: AuthenticatedUser = Depends(require_auth)) -> dict[str, Any]:
+    return gmail_service.get_status(user_id=user.user_id)
 
 
-@app.post("/api/v1/gmail/auth/start", dependencies=[Depends(require_auth)])
-def gmail_auth_start() -> dict[str, Any]:
+@app.post("/api/v1/gmail/auth/start")
+def gmail_auth_start(user: AuthenticatedUser = Depends(require_auth)) -> dict[str, Any]:
     try:
-        return gmail_service.start_oauth()
+        return gmail_service.start_oauth(user_id=user.user_id)
     except GmailAuthError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -557,9 +657,9 @@ def gmail_oauth_callback(
         )
 
 
-@app.post("/api/v1/gmail/disconnect", dependencies=[Depends(require_auth)])
-def gmail_disconnect() -> dict[str, Any]:
-    return gmail_service.disconnect()
+@app.post("/api/v1/gmail/disconnect")
+def gmail_disconnect(user: AuthenticatedUser = Depends(require_auth)) -> dict[str, Any]:
+    return gmail_service.disconnect(user_id=user.user_id)
 
 
 # --- Unified Capabilities, Documents & Exports ---
@@ -606,9 +706,14 @@ def complete_task_endpoint(task_id: str) -> dict[str, Any]:
 
 
 # --- Contextual Memory ---
-@app.get("/api/v1/memory/search", dependencies=[Depends(require_auth)])
-def memory_search_endpoint(q: str, namespace: Optional[str] = None, limit: int = 5) -> dict[str, Any]:
-    hits = orchestrator.memory.search(query=q, namespace=namespace, limit=limit)
+@app.get("/api/v1/memory/search")
+def memory_search_endpoint(
+    q: str,
+    namespace: Optional[str] = None,
+    limit: int = 5,
+    user: AuthenticatedUser = Depends(require_auth),
+) -> dict[str, Any]:
+    hits = orchestrator.memory.search(query=q, namespace=namespace, limit=limit, user_id=user.user_id)
     return {
         "query": q,
         "hits": [
