@@ -42,6 +42,7 @@ Follow [docs/GOOGLE_CLOUD_SETUP.md](docs/GOOGLE_CLOUD_SETUP.md) to add your Goog
 - [Google Cloud Gmail OAuth Setup](docs/GOOGLE_CLOUD_SETUP.md)
 - [Live Demo Script](docs/DEMO_SCRIPT.md)
 - [Build Tracker](docs/BUILD_TRACKER.md)
+- [Reuse & Attribution Manifest](docs/REUSE_MANIFEST.md)
 
 ### Side Panel Previews
 | Home & Quick Actions | LinkedIn Lens + Email Confirmation |

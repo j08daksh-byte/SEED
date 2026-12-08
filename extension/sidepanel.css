@@ -172,6 +172,29 @@ html, body {
   border-color: var(--border);
 }
 
+.icon-btn.listening {
+  color: var(--teal-bright);
+  border-color: var(--border-teal);
+  background: var(--teal-soft);
+}
+
+.speak-btn {
+  align-self: flex-start;
+  margin-top: 4px;
+  font-size: 10.5px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.speak-btn:hover {
+  color: var(--teal-bright);
+  border-color: var(--border-teal);
+}
+
 /* Lens Bar */
 .lens-bar {
   display: flex;

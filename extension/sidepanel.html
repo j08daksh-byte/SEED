@@ -118,9 +118,14 @@
               <span>Use Lens</span>
             </label>
           </div>
-          <button id="btnSend" class="send-btn" title="Send (Enter)">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M22 2L11 13"/><path d="M22 2l-7 20-4-9-9-4 20-7z"/></svg>
-          </button>
+          <div style="display:flex;align-items:center;gap:6px;">
+            <button id="btnVoiceMic" class="icon-btn" title="Voice input (Web Speech API)" aria-label="Voice input">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/></svg>
+            </button>
+            <button id="btnSend" class="send-btn" title="Send (Enter)">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M22 2L11 13"/><path d="M22 2l-7 20-4-9-9-4 20-7z"/></svg>
+            </button>
+          </div>
         </div>
       </div>
     </footer>
@@ -186,6 +191,7 @@
     </aside>
   </div>
 
+  <script src="vendor/purify.min.js"></script>
   <script src="sidepanel.js"></script>
 </body>
 </html>

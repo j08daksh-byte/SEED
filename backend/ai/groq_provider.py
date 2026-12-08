@@ -1,11 +1,11 @@
-"""Groq provider implementation using OpenAI-compatible HTTP SSE streaming."""
+"""Groq provider implementation built on the official groq-python SDK (Apache-2.0)."""
 
 from __future__ import annotations
 
-import json
 from typing import Any, AsyncIterator, Optional
 
-import httpx
+import groq
+from groq import AsyncGroq
 
 from backend.ai.base import (
     AIProvider,
@@ -15,8 +15,6 @@ from backend.ai.base import (
     ToolCall,
 )
 from backend.config import Settings
-
-GROQ_BASE_URL = "https://api.groq.com/openai/v1"
 
 # Adapted from MILO FreeProviderAdapter allowlist & $0.00 spend guard
 ALLOWED_FREE_MODELS: tuple[str, ...] = (
@@ -28,16 +26,23 @@ ENTERPRISE_ONLY_MODELS: tuple[str, ...] = ("llama-3.3-70b-versatile",)
 
 
 class GroqProvider(AIProvider):
-    """Groq adapter supporting streaming, structured tool calling, allowlist guard, and fallback models."""
+    """Groq adapter using official AsyncGroq SDK with allowlist guard and fallback models."""
 
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
+
+    def _client(self) -> AsyncGroq:
+        return AsyncGroq(
+            api_key=self.settings.groq_api_key,
+            timeout=45.0,
+            max_retries=1,
+        )
 
     def capabilities(self) -> ProviderCapabilities:
         configured = self.settings.has_groq_key()
         has_vision = bool(self.settings.vision_model)
         note = (
-            f"Connected via Groq ({self.settings.default_model})"
+            f"Connected via official groq SDK ({self.settings.default_model})"
             if configured
             else "GROQ_API_KEY not configured"
         )
@@ -53,33 +58,26 @@ class GroqProvider(AIProvider):
             status_note=note,
         )
 
-    def _headers(self) -> dict[str, str]:
-        return {
-            "Authorization": f"Bearer {self.settings.groq_api_key}",
-            "Content-Type": "application/json",
-            "User-Agent": "MILO-Hackathon/1.0",
-        }
-
     async def list_models(self) -> list[dict[str, Any]]:
         if not self.settings.has_groq_key():
             return []
-        async with httpx.AsyncClient(timeout=10.0) as client:
-            resp = await client.get(f"{GROQ_BASE_URL}/models", headers=self._headers())
-            if resp.status_code != 200:
-                raise AIProviderError(
-                    code="provider_models_error",
-                    message=f"Groq models check failed ({resp.status_code})",
-                    status_code=resp.status_code,
-                )
-            data = resp.json()
-            return [
-                {
-                    "id": m.get("id"),
-                    "owned_by": m.get("owned_by"),
-                    "context_window": m.get("context_window"),
-                }
-                for m in data.get("data", [])
-            ]
+        try:
+            async with self._client() as client:
+                resp = await client.models.list()
+                return [
+                    {
+                        "id": m.id,
+                        "owned_by": getattr(m, "owned_by", None),
+                        "context_window": getattr(m, "context_window", None),
+                    }
+                    for m in (resp.data or [])
+                ]
+        except groq.APIError as exc:
+            raise AIProviderError(
+                code="provider_models_error",
+                message=f"Groq models check failed: {exc}",
+                status_code=getattr(exc, "status_code", 502) or 502,
+            ) from exc
 
     async def stream_chat(
         self,
@@ -120,7 +118,6 @@ class GroqProvider(AIProvider):
             ):
                 if event.kind == "error":
                     last_error = event
-                    # Only retry with fallback if nothing streamed yet and error is rate limit/model/transient
                     if not emitted_any and idx < len(candidate_models) - 1 and event.error_code in {
                         "rate_limited",
                         "model_unavailable",
@@ -145,7 +142,10 @@ class GroqProvider(AIProvider):
         temperature: float,
         max_tokens: int,
     ) -> AsyncIterator[AIStreamEvent]:
-        payload: dict[str, Any] = {
+        tool_buffer: dict[int, dict[str, str]] = {}
+        finish_reason = ""
+
+        kwargs: dict[str, Any] = {
             "model": model,
             "messages": messages,
             "temperature": temperature,
@@ -153,62 +153,41 @@ class GroqProvider(AIProvider):
             "stream": True,
         }
         if tools:
-            payload["tools"] = tools
-            payload["tool_choice"] = "auto"
-
-        tool_buffer: dict[int, dict[str, str]] = {}
-        finish_reason = ""
+            kwargs["tools"] = tools
+            kwargs["tool_choice"] = "auto"
 
         try:
-            async with httpx.AsyncClient(timeout=httpx.Timeout(60.0, connect=10.0)) as client:
-                async with client.stream(
-                    "POST",
-                    f"{GROQ_BASE_URL}/chat/completions",
-                    headers=self._headers(),
-                    json=payload,
-                ) as resp:
-                    if resp.status_code != 200:
-                        body_text = (await resp.aread()).decode("utf-8", errors="ignore")
-                        yield self._map_http_error(resp.status_code, body_text, model)
-                        return
+            async with self._client() as client:
+                stream = await client.chat.completions.create(**kwargs)
+                async for chunk in stream:
+                    choices = getattr(chunk, "choices", None) or []
+                    if not choices:
+                        continue
+                    choice = choices[0]
+                    if getattr(choice, "finish_reason", None):
+                        finish_reason = choice.finish_reason
 
-                    async for raw_line in resp.aiter_lines():
-                        line = raw_line.strip()
-                        if not line or not line.startswith("data:"):
-                            continue
-                        data_str = line[5:].strip()
-                        if data_str == "[DONE]":
-                            break
-                        try:
-                            chunk = json.loads(data_str)
-                        except json.JSONDecodeError:
-                            continue
+                    delta = getattr(choice, "delta", None)
+                    if not delta:
+                        continue
+                    content_piece = getattr(delta, "content", None)
+                    if content_piece:
+                        yield AIStreamEvent(kind="delta", text=content_piece, model_used=model)
 
-                        choices = chunk.get("choices") or []
-                        if not choices:
-                            continue
-                        choice = choices[0]
-                        if choice.get("finish_reason"):
-                            finish_reason = choice["finish_reason"]
-
-                        delta = choice.get("delta") or {}
-                        content_piece = delta.get("content")
-                        if content_piece:
-                            yield AIStreamEvent(kind="delta", text=content_piece, model_used=model)
-
-                        for tc in delta.get("tool_calls") or []:
-                            t_idx = int(tc.get("index", 0))
-                            entry = tool_buffer.setdefault(
-                                t_idx,
-                                {"id": "", "name": "", "arguments": ""},
-                            )
-                            if tc.get("id"):
-                                entry["id"] = tc["id"]
-                            fn = tc.get("function") or {}
-                            if fn.get("name"):
-                                entry["name"] += fn["name"]
-                            if fn.get("arguments"):
-                                entry["arguments"] += fn["arguments"]
+                    for tc in getattr(delta, "tool_calls", None) or []:
+                        t_idx = int(getattr(tc, "index", 0) or 0)
+                        entry = tool_buffer.setdefault(
+                            t_idx,
+                            {"id": "", "name": "", "arguments": ""},
+                        )
+                        if getattr(tc, "id", None):
+                            entry["id"] = tc.id
+                        fn = getattr(tc, "function", None)
+                        if fn:
+                            if getattr(fn, "name", None):
+                                entry["name"] += fn.name
+                            if getattr(fn, "arguments", None):
+                                entry["arguments"] += fn.arguments
 
             tool_calls = [
                 ToolCall(
@@ -225,48 +204,35 @@ class GroqProvider(AIProvider):
                 model_used=model,
                 finish_reason=finish_reason or ("tool_calls" if tool_calls else "stop"),
             )
-        except httpx.TimeoutException:
+        except groq.AuthenticationError:
+            yield AIStreamEvent(
+                kind="error",
+                error_code="invalid_api_key",
+                error_message="Groq API key was rejected (401). Please update GROQ_API_KEY in Settings.",
+            )
+        except groq.RateLimitError as exc:
+            yield AIStreamEvent(
+                kind="error",
+                error_code="rate_limited",
+                error_message=f"Groq rate limit reached for {model}: {exc}",
+            )
+        except groq.APITimeoutError:
             yield AIStreamEvent(
                 kind="error",
                 error_code="network_timeout",
                 error_message="AI provider request timed out. Please retry or check your connection.",
             )
-        except httpx.RequestError as exc:
+        except groq.APIConnectionError as exc:
             yield AIStreamEvent(
                 kind="error",
                 error_code="network_unreachable",
                 error_message=f"Could not reach Groq API ({exc.__class__.__name__}). Demo Mode remains available offline.",
             )
-
-    @staticmethod
-    def _map_http_error(status_code: int, body_text: str, model: str) -> AIStreamEvent:
-        detail = body_text
-        try:
-            parsed = json.loads(body_text)
-            detail = parsed.get("error", {}).get("message", body_text)
-        except Exception:
-            pass
-
-        if status_code == 401:
-            return AIStreamEvent(
+        except groq.APIStatusError as exc:
+            msg = str(exc)
+            code = "model_unavailable" if (exc.status_code in (400, 404) and "model" in msg.lower()) else "upstream_error"
+            yield AIStreamEvent(
                 kind="error",
-                error_code="invalid_api_key",
-                error_message="Groq API key was rejected (401). Please update GROQ_API_KEY in Settings.",
+                error_code=code,
+                error_message=f"Groq API error ({exc.status_code}): {msg[:240]}",
             )
-        if status_code == 429:
-            return AIStreamEvent(
-                kind="error",
-                error_code="rate_limited",
-                error_message=f"Groq rate limit reached for {model}: {detail}",
-            )
-        if status_code in (400, 404) and "model" in detail.lower():
-            return AIStreamEvent(
-                kind="error",
-                error_code="model_unavailable",
-                error_message=f"Model {model} unavailable: {detail}",
-            )
-        return AIStreamEvent(
-            kind="error",
-            error_code="upstream_error",
-            error_message=f"Groq API error ({status_code}): {detail[:240]}",
-        )

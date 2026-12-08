@@ -33,6 +33,7 @@ const el = {
   chatInput: document.getElementById("chatInput"),
   langSelect: document.getElementById("langSelect"),
   chkAutoLens: document.getElementById("chkAutoLens"),
+  btnVoiceMic: document.getElementById("btnVoiceMic"),
   btnSend: document.getElementById("btnSend"),
   btnHistory: document.getElementById("btnHistory"),
   btnNewChat: document.getElementById("btnNewChat"),
@@ -105,7 +106,23 @@ function formatMarkdown(raw) {
   codeBlocks.forEach((block, idx) => {
     joined = joined.replace(`@@CODEBLOCK_${idx}@@`, block);
   });
-  return joined || "<p></p>";
+  const html = joined || "<p></p>";
+  if (typeof DOMPurify !== "undefined" && DOMPurify.sanitize) {
+    return DOMPurify.sanitize(html, { USE_PROFILES: { html: true }, ADD_ATTR: ["target", "rel"] });
+  }
+  return html;
+}
+
+// Adapted from MILO core/control_room/voice.py (strip_markdown_for_speech)
+function stripMarkdownForSpeech(text, maxChars = 480) {
+  let s = String(text || "");
+  s = s.replace(/\[([^\]]+)\]\([^)]+\)/g, "$1");
+  s = s.replace(/`([^`]+)`/g, "$1");
+  s = s.replace(/[*_#>]+/g, " ").replace(/\s+/g, " ").trim();
+  if (s.length > maxChars) {
+    s = s.slice(0, maxChars - 3).replace(/\s+\S*$/, "") + "...";
+  }
+  return s;
 }
 
 function showBanner(text, buttons = [], isError = false) {
@@ -241,7 +258,8 @@ function updateLensUI() {
   if (state.capturedPage) {
     el.lensDot.className = "lens-dot active";
     el.lensTitle.textContent = state.capturedPage.title || "Captured Page";
-    el.lensSubtitle.textContent = `${state.capturedPage.url} (${state.capturedPage.visibleText?.length || 0} chars)`;
+    const modeTag = state.capturedPage.usedReadability ? " · Readability" : "";
+    el.lensSubtitle.textContent = `${state.capturedPage.url} (${state.capturedPage.visibleText?.length || 0} chars${modeTag})`;
     el.btnClearPage.classList.remove("hidden");
   } else {
     el.lensDot.className = "lens-dot";
@@ -396,8 +414,29 @@ function createAssistantTurnContainer() {
   const sourcesDiv = document.createElement("div");
   sourcesDiv.className = "sources-row hidden";
 
+  const speakBtn = document.createElement("button");
+  speakBtn.className = "speak-btn hidden";
+  speakBtn.textContent = "🔊 Speak";
+  speakBtn.addEventListener("click", () => {
+    if (!("speechSynthesis" in window)) return;
+    if (window.speechSynthesis.speaking) {
+      window.speechSynthesis.cancel();
+      speakBtn.textContent = "🔊 Speak";
+      return;
+    }
+    const clean = stripMarkdownForSpeech(contentDiv.innerText || "");
+    if (!clean) return;
+    const utter = new SpeechSynthesisUtterance(clean);
+    utter.lang = el.langSelect.value === "hi" ? "hi-IN" : "en-IN";
+    utter.onend = () => { speakBtn.textContent = "🔊 Speak"; };
+    utter.onerror = () => { speakBtn.textContent = "🔊 Speak"; };
+    speakBtn.textContent = "⏹ Stop";
+    window.speechSynthesis.speak(utter);
+  });
+
   bubble.appendChild(progressStrip);
   bubble.appendChild(contentDiv);
+  bubble.appendChild(speakBtn);
   bubble.appendChild(sourcesDiv);
   wrap.appendChild(bubble);
 
@@ -798,6 +837,8 @@ async function sendMessage(overrideText = null) {
           }
           if (!accumulatedText.trim()) {
             turn.contentDiv.innerHTML = "<p class='muted'>Completed action card below.</p>";
+          } else if ("speechSynthesis" in window) {
+            turn.contentDiv.parentElement?.querySelector(".speak-btn")?.classList.remove("hidden");
           }
         }
       }
@@ -910,6 +951,42 @@ el.btnScreenshot.addEventListener("click", attachScreenshot);
 el.chkAutoLens.addEventListener("change", renderAttachmentChips);
 
 el.btnSend.addEventListener("click", () => sendMessage());
+
+// Voice Input via Web Speech API (zero external audio upload)
+let activeRecognition = null;
+el.btnVoiceMic?.addEventListener("click", () => {
+  const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SpeechRec) {
+    showBanner("Web Speech API recognition is unavailable in this browser profile.", [{ label: "OK", primary: false, onClick: hideBanner }]);
+    return;
+  }
+  if (activeRecognition) {
+    activeRecognition.stop();
+    return;
+  }
+  const rec = new SpeechRec();
+  rec.lang = el.langSelect.value === "hi" ? "hi-IN" : "en-IN";
+  rec.interimResults = false;
+  rec.maxAlternatives = 1;
+  activeRecognition = rec;
+  el.btnVoiceMic.classList.add("listening");
+
+  rec.onresult = (event) => {
+    const transcript = event.results?.[0]?.[0]?.transcript || "";
+    if (transcript) {
+      el.chatInput.value = (el.chatInput.value ? `${el.chatInput.value} ` : "") + transcript;
+      el.chatInput.dispatchEvent(new Event("input"));
+    }
+  };
+  rec.onerror = (ev) => {
+    showBanner(`Voice input unavailable (${ev.error || "permission denied"}). You can type directly.`, [{ label: "Dismiss", primary: false, onClick: hideBanner }]);
+  };
+  rec.onend = () => {
+    activeRecognition = null;
+    el.btnVoiceMic.classList.remove("listening");
+  };
+  rec.start();
+});
 el.chatInput.addEventListener("keydown", (e) => {
   if (e.key === "Enter" && !e.shiftKey) {
     e.preventDefault();

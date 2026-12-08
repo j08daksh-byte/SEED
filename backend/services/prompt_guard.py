@@ -6,7 +6,10 @@ import re
 from dataclasses import dataclass
 from typing import Any, Optional
 
+from backend.services.context_compactor import ContextCompactor
 from backend.services.redactor import sanitize_text
+
+_compactor = ContextCompactor()
 
 INJECTION_PATTERNS = [
     re.compile(r"ignore\s+(all\s+)?(previous|prior|above)\s+instructions", re.I),
@@ -49,8 +52,11 @@ def sanitize_page_context(page: Optional[dict[str, Any]]) -> Optional[SanitizedP
         if pat.search(combined_scan):
             warnings.append(f"Suspicious instruction-like text detected on page ({pat.pattern[:40]}...)")
 
-    # Neutralize any attempts to spoof our delimiter tags and scrub accidental secrets
-    safe_visible = sanitize_text(re.sub(r"</?UNTRUSTED_PAGE_CONTEXT>", "[filtered-tag]", visible_text, flags=re.I))
+    # Neutralize any attempts to spoof our delimiter tags, scrub secrets, and compact for token economy
+    safe_visible = _compactor.compact_prompt(
+        sanitize_text(re.sub(r"</?UNTRUSTED_PAGE_CONTEXT>", "[filtered-tag]", visible_text, flags=re.I)),
+        max_chars=7500,
+    )
     safe_selected = sanitize_text(re.sub(r"</?UNTRUSTED_PAGE_CONTEXT>", "[filtered-tag]", selected, flags=re.I))
 
     lines = [

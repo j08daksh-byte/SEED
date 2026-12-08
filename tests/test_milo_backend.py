@@ -259,3 +259,19 @@ def test_secret_redactor_and_fts5_contextual_memory(client, auth_headers, tmp_pa
     assert r.status_code == 200
     assert "hits" in r.json()
 
+
+def test_context_compactor_and_groq_free_allowlist():
+    from backend.ai.groq_provider import ALLOWED_FREE_MODELS, ENTERPRISE_ONLY_MODELS
+    from backend.services.context_compactor import ContextCompactor
+
+    assert "openai/gpt-oss-120b" in ALLOWED_FREE_MODELS
+    assert "llama-3.3-70b-versatile" in ENTERPRISE_ONLY_MODELS
+
+    comp = ContextCompactor()
+    long_text = ("HEADER_IMPORTANT " * 50) + ("middle_noise " * 400) + ("TAIL_REQUEST " * 50)
+    compacted = comp.compact_prompt(long_text, max_chars=600)
+    assert len(compacted) <= 600
+    assert "HEADER_IMPORTANT" in compacted
+    assert "TAIL_REQUEST" in compacted
+    assert "Compacted middle context" in compacted
+

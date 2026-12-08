@@ -153,11 +153,27 @@ function domExtractPageContext() {
     });
   }
 
-  // Capture readable visible text excluding hidden/script/style/password inputs
+  // Capture readable visible text using Mozilla Readability when appropriate,
+  // excluding hidden/script/style/password inputs
+  let readableText = "";
+  let articleByline = "";
+  if (pageKind !== "ecommerce_listing" && typeof Readability === "function") {
+    try {
+      const cloned = document.cloneNode(true);
+      const parsedArticle = new Readability(cloned).parse();
+      if (parsedArticle && parsedArticle.textContent && parsedArticle.textContent.trim().length > 180) {
+        readableText = parsedArticle.textContent.trim();
+        articleByline = (parsedArticle.byline || "").trim();
+      }
+    } catch {
+      readableText = "";
+    }
+  }
+
   const mainRoot =
     document.querySelector("main, article, [role='main'], .jobs-details, #dp-container") ||
     document.body;
-  const rawText = (mainRoot ? mainRoot.innerText : "") || "";
+  const rawText = readableText || (mainRoot ? mainRoot.innerText : "") || "";
   const visibleText = rawText
     .replace(/\n{3,}/g, "\n\n")
     .replace(/[ \t]{2,}/g, " ")
@@ -168,6 +184,8 @@ function domExtractPageContext() {
     url,
     title,
     pageKind,
+    articleByline,
+    usedReadability: Boolean(readableText),
     metaDescription: metaDesc.slice(0, 400),
     selectedText: selection.slice(0, 3000),
     headings,
@@ -221,6 +239,11 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       }
 
       try {
+        // Inject Mozilla Readability.js (Apache-2.0) for clean article/doc extraction
+        await chrome.scripting.executeScript({
+          target: { tabId: tab.id },
+          files: ["vendor/Readability.js"]
+        }).catch(() => {});
         const results = await chrome.scripting.executeScript({
           target: { tabId: tab.id },
           func: domExtractPageContext
