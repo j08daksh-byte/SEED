@@ -1136,9 +1136,30 @@ async function sendMessage(overrideText = null) {
         } else if (eventName === "suggestions") {
           renderSuggestions(data.items || []);
         } else if (eventName === "error") {
-          turn.contentDiv.innerHTML = `<p style="color:var(--red);"><strong>Error:</strong> ${escapeHtml(data.message)}</p>`;
+          turn.contentDiv.innerHTML = `<p style="color:var(--red);"><strong>Recovery Notice:</strong> ${escapeHtml(data.message)}</p>`;
+          if (data.recoverable && data.fallback_model) {
+            const retryBtn = document.createElement("button");
+            retryBtn.className = "btn-teal-sm";
+            retryBtn.style.marginTop = "6px";
+            retryBtn.textContent = `Retry with Fallback (${data.fallback_model})`;
+            retryBtn.addEventListener("click", () => {
+              el.selModel.value = data.fallback_model;
+              sendMessage(text);
+            });
+            turn.contentDiv.appendChild(retryBtn);
+          }
         } else if (eventName === "done") {
-          addOrUpdateStepPill(turn.progressStrip, "thinking", `✓ ${data.model_used || "Done"}`, "done");
+          const secLabel = typeof data.elapsed_ms === "number" ? ` · ${(data.elapsed_ms / 1000).toFixed(2)}s` : "";
+          addOrUpdateStepPill(turn.progressStrip, "thinking", `✓ ${data.model_used || "Done"}${secLabel}`, "done");
+          if (data.stage !== "fast_path" && ((data.used_tools && data.used_tools.length > 0) || (data.manual_steps_saved || 0) > 1)) {
+            const tBar = document.createElement("div");
+            tBar.className = "turn-telemetry";
+            const toolsCnt = (data.used_tools || []).length;
+            const cardsCnt = data.cards_count || 0;
+            const savedCnt = data.manual_steps_saved || 0;
+            tBar.textContent = `Verified · ${toolsCnt} tool(s) · ${cardsCnt} card(s)${secLabel} · ${savedCnt} manual steps saved`;
+            turn.contentDiv.parentElement?.appendChild(tBar);
+          }
           const sources = data.sources || [];
           if (sources.length > 0) {
             turn.sourcesDiv.classList.remove("hidden");

@@ -1056,3 +1056,22 @@ html, body {
     grid-template-columns: 1fr;
   }
 }
+
+.quick-hero {
+  width: 100%;
+  margin-bottom: 8px;
+  border-color: var(--border-teal);
+  background: linear-gradient(135deg, rgba(20, 184, 166, 0.12), rgba(16, 23, 32, 0.95));
+}
+
+.turn-telemetry {
+  margin-top: 6px;
+  padding-top: 5px;
+  border-top: 1px dashed var(--border);
+  font-size: 10.5px;
+  color: var(--teal-bright);
+  font-family: var(--font-mono);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}

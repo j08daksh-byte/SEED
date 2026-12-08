@@ -674,11 +674,13 @@ class Database:
                 "day_tokens": g_tok,
                 "user_minute_requests": u_min,
                 "user_day_requests": u_day,
+                "user_day_tokens": u_tok,
                 "max_rpm": max_rpm,
                 "max_rpd": max_rpd,
                 "max_tpd": max_tpd,
                 "user_max_rpm": user_max_rpm,
                 "user_max_rpd": user_max_rpd,
+                "user_max_tpd": user_max_tpd,
             }
             global_exceeded = g_min >= max_rpm or g_day >= max_rpd or (g_tok + est_tok) > max_tpd
             user_exceeded = u_min >= user_max_rpm or u_day >= user_max_rpd or (u_tok + est_tok) > user_max_tpd

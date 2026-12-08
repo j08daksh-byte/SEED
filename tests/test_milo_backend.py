@@ -1006,4 +1006,131 @@ def test_public_release_pages_readiness_capabilities_and_dual_store_builds(clien
             zip_p.unlink(missing_ok=True)
 
 
+def test_autonomous_goal_telemetry_and_network_recovery(client, auth_headers):
+    import asyncio
+    import json
+    from backend.ai.base import AIProvider, AIStreamEvent, ProviderCapabilities, ToolCall
+    from backend.services.gmail_service import GmailService
+    from backend.services.orchestrator import ChatOrchestrator
+
+    # 1. Autonomous multi-step goal: research/memory -> task plan -> calendar -> PDF -> confirmed email
+    class AutonomousGoalProvider(AIProvider):
+        def __init__(self):
+            self.round = 0
+
+        def capabilities(self):
+            return ProviderCapabilities(
+                provider_name="scripted-mock",
+                default_model="openai/gpt-oss-120b",
+                fallback_model="qwen/qwen3.8-27b",
+                supports_streaming=True,
+                supports_tool_calling=True,
+                supports_vision=False,
+                configured=True,
+            )
+
+        async def list_models(self):
+            return []
+
+        async def stream_chat(self, messages, tools=None, model=None, temperature=0.35, max_tokens=1800, quota_reserve_fn=None):
+            self.round += 1
+            if self.round == 1:
+                yield AIStreamEvent(
+                    kind="done",
+                    tool_calls=[
+                        ToolCall(id="ag_1", name="memory_search", arguments_json=json.dumps({"query": "skills"})),
+                        ToolCall(id="ag_2", name="task_add", arguments_json=json.dumps({"title": "Finale Systems Testing Drill P0 30 mins"})),
+                        ToolCall(id="ag_3", name="task_daily_plan", arguments_json="{}"),
+                    ],
+                    model_used="openai/gpt-oss-120b",
+                    finish_reason="tool_calls",
+                )
+                return
+            if self.round == 2:
+                yield AIStreamEvent(
+                    kind="done",
+                    tool_calls=[
+                        ToolCall(id="ag_4", name="calendar_prepare_event", arguments_json=json.dumps({"title": "Mock Interview Session", "when_text": "kal subah 11 baje", "duration_minutes": 45})),
+                        ToolCall(id="ag_5", name="generate_briefing_document", arguments_json=json.dumps({"title": "Autonomous Career Brief", "content_markdown": "## Plan\n- Drill fast API + Edge MV3", "format": "md"})),
+                        ToolCall(id="ag_6", name="gmail_propose_send", arguments_json=json.dumps({"to": "hiring@novastack.example", "subject": "Application: Full-Stack AI Engineer", "body": "Attached is my tailored prep summary for your review."})),
+                    ],
+                    model_used="openai/gpt-oss-120b",
+                    finish_reason="tool_calls",
+                )
+                return
+            yield AIStreamEvent(kind="delta", text="Completed autonomous workflow with verified PDF, calendar invite, daily schedule, and email confirmation card.")
+            yield AIStreamEvent(kind="done", model_used="openai/gpt-oss-120b", finish_reason="stop")
+
+    db.set_setting("demo_mode", "true")
+    orch = ChatOrchestrator(settings, db, AutonomousGoalProvider(), GmailService(settings, db))
+
+    async def _run_goal():
+        out = []
+        async for ev in orch.stream_turn(
+            conversation_id=None,
+            user_message="Execute autonomous career goal for this role, generate a PDF prep brief, schedule a mock interview, and draft an application email for confirmation.",
+            page_context={"url": "https://example.com/job/ai-engineer", "title": "AI Engineer — NovaStack", "visibleText": "FastAPI Python Chrome MV3"},
+            attached_document={"filename": "resume.txt", "kind": "text", "extracted_text": "Python FastAPI MV3"},
+        ):
+            out.append(ev)
+        return out
+
+    events = asyncio.run(_run_goal())
+    joined = "\n".join(events)
+    assert "event: status" in joined and "verifying" in joined
+    card_types = []
+    done_payload = None
+    email_action_id = None
+    for blk in events:
+        if blk.startswith("event: card"):
+            payload = json.loads(blk.split("data:", 1)[1].strip())
+            card_types.append(payload.get("type"))
+            if payload.get("type") == "email_confirm":
+                email_action_id = payload.get("action_id")
+        elif blk.startswith("event: done"):
+            done_payload = json.loads(blk.split("data:", 1)[1].strip())
+
+    assert {"daily_plan", "calendar_event", "document_ready", "email_confirm"}.issubset(set(card_types))
+    assert done_payload is not None
+    assert done_payload["elapsed_ms"] >= 1
+    assert done_payload["cards_count"] == 4
+    assert done_payload["manual_steps_saved"] >= 10
+    assert email_action_id is not None
+
+    # Clean up added task row so local planner tests remain pristine
+    with db.connect() as conn:
+        conn.execute("DELETE FROM tasks WHERE title LIKE 'Finale Systems Testing Drill%'")
+
+    # 2. Recoverable error event carries fallback_model suggestion cleanly
+    class FailingProvider(AIProvider):
+        def capabilities(self):
+            return ProviderCapabilities(
+                provider_name="scripted-mock",
+                default_model="openai/gpt-oss-120b",
+                fallback_model="qwen/qwen3.8-27b",
+                supports_streaming=True,
+                supports_tool_calling=True,
+                supports_vision=False,
+                configured=True,
+            )
+
+        async def list_models(self):
+            return []
+
+        async def stream_chat(self, *_args, **_kwargs):
+            yield AIStreamEvent(kind="error", error_code="network_timeout", error_message="Upstream timed out.")
+
+    fail_orch = ChatOrchestrator(settings, db, FailingProvider(), GmailService(settings, db))
+
+    async def _run_fail():
+        return [ev async for ev in fail_orch.stream_turn(conversation_id=None, user_message="Summarize my tasks")]
+
+    fail_events = asyncio.run(_run_fail())
+    err_blk = next(e for e in fail_events if e.startswith("event: error"))
+    err_json = json.loads(err_blk.split("data:", 1)[1].strip())
+    assert err_json["recoverable"] is True
+    assert err_json["fallback_model"] == "qwen/qwen3.8-27b"
+
+
+
 

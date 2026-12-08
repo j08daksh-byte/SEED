@@ -112,6 +112,9 @@ class GroqProvider(AIProvider):
             and self.settings.fallback_model not in candidate_models
         ):
             candidate_models.append(self.settings.fallback_model)
+        for free_mdl in ALLOWED_FREE_MODELS:
+            if free_mdl not in candidate_models:
+                candidate_models.append(free_mdl)
 
         last_error: Optional[AIStreamEvent] = None
         for idx, active_model in enumerate(candidate_models):
@@ -122,8 +125,10 @@ class GroqProvider(AIProvider):
                         kind="error",
                         error_code="quota_budget_reached",
                         error_message=(
-                            f"Zero-spend safety ceiling reached before request ({qinfo.get('minute_requests')}/{qinfo.get('max_rpm')} RPM, "
-                            f"{qinfo.get('day_requests')}/{qinfo.get('max_rpd')} RPD)."
+                            f"Zero-spend safety ceiling reached before request (global {qinfo.get('minute_requests')}/{qinfo.get('max_rpm')} RPM, "
+                            f"{qinfo.get('day_requests')}/{qinfo.get('max_rpd')} RPD, {qinfo.get('day_tokens')}/{qinfo.get('max_tpd')} TPD | "
+                            f"user {qinfo.get('user_minute_requests')}/{qinfo.get('user_max_rpm')} RPM, "
+                            f"{qinfo.get('user_day_tokens')}/{qinfo.get('user_max_tpd')} TPD)."
                         ),
                     )
                     return
@@ -142,6 +147,7 @@ class GroqProvider(AIProvider):
                         "rate_limited",
                         "model_unavailable",
                         "upstream_error",
+                        "network_timeout",
                     }:
                         break
                     yield event
@@ -256,4 +262,10 @@ class GroqProvider(AIProvider):
                 kind="error",
                 error_code=code,
                 error_message=f"Groq API error ({exc.status_code}): {msg[:240]}",
+            )
+        except groq.APIError as exc:
+            yield AIStreamEvent(
+                kind="error",
+                error_code="upstream_error",
+                error_message=f"Groq stream error ({exc.__class__.__name__}): {str(exc)[:240]}",
             )
