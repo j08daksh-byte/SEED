@@ -13,7 +13,7 @@
 | **Fly.io (Hobby + Fly Volume)** | 256 MB RAM ($5/mo credit) | **Yes** (`fly.toml` `/var/data`) | Continuous machine (zero cold start) | Yes (required for $5/mo credit) | Best if persistent SQLite volume desired |
 | **Hugging Face Spaces (Docker)** | 16 GB RAM, 2 vCPU | Ephemeral outside Git | Sleeps on idle (30–60s cold start) | **No** | Good for heavy ML, less suited for APIs |
 
-**Selected Architecture:** **Render Free Web Service (Docker FastAPI)** + **Neon Serverless Postgres Free Tier** (`render.yaml` + `Dockerfile` + `backend/migrations/postgres/001_initial_pg.sql`).
+**Active Persistence Rule:** `backend/db.py` currently initializes SQLite (`MILO_DATA_DIR/milo.db`). Production startup validation **blocks** `MILO_ALLOW_EPHEMERAL_STORAGE=true` and rejects `DATABASE_URL=postgresql://...` until a PostgreSQL `Database` adapter is wired. For zero-cost/low-cost persistent SQLite hosting without an external Postgres rewrite, mount a persistent volume at `/var/data` (`MILO_DATA_DIR=/var/data`, e.g. `fly.toml` / Fly Volume or Render Disk) — `backend/migrations/postgres/001_initial_pg.sql` is pre-authored for future PostgreSQL migration.
 
 ---
 
@@ -35,9 +35,9 @@
 
 > Nothing has been publicly deployed or billed automatically. Complete these steps when ready to publish:
 
-### Step A — Provision Zero-Cost Database (Neon)
-1. Sign in to [Neon](https://neon.tech/) (no credit card required) and create a project (`milo-prod`).
-2. Copy the `postgresql://...?sslmode=require` connection string and apply `backend/migrations/postgres/001_initial_pg.sql`.
+### Step A — Mount Durable Storage (`MILO_DATA_DIR`)
+1. Attach a persistent disk mounted at `/var/data` (or implement a PostgreSQL adapter in `backend/db.py` before connecting `001_initial_pg.sql`).
+2. Keep `MILO_ALLOW_EPHEMERAL_STORAGE=false` and `DATABASE_URL=` unset unless using PostgreSQL runtime support.
 
 ### Step B — Deploy FastAPI Backend on Render
 1. Connect `https://github.com/j08daksh-byte/SEED` (production branch) on [Render](https://render.com/) using `render.yaml` (**Free** plan, no credit card).

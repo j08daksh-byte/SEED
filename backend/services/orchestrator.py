@@ -493,7 +493,7 @@ def _build_mission_control(
     collected_sources: list[dict[str, Any]],
     collected_cards: list[dict[str, Any]],
     elapsed_ms: int,
-    manual_steps_saved: int,
+    estimated_manual_steps_saved: int,
     has_page: bool,
     has_doc: bool,
 ) -> dict[str, Any]:
@@ -502,14 +502,16 @@ def _build_mission_control(
         c.get("type") in ("email_confirm", "label_confirm", "form_confirm", "consent_required")
         for c in collected_cards
     )
-    ok_cnt = sum(1 for t in tool_outcomes if t.get("ok"))
-    blocked_cnt = sum(1 for t in tool_outcomes if not t.get("ok"))
+    succeeded_tools = [str(t["name"]) for t in tool_outcomes if t.get("ok")]
+    failed_or_blocked_tools = [str(t["name"]) for t in tool_outcomes if not t.get("ok")]
+    ok_cnt = len(succeeded_tools)
+    blocked_cnt = len(failed_or_blocked_tools)
     if status == "cancelled":
-        verifier_note = f"Run aborted cleanly by Kill Switch after {ok_cnt} completed tool step(s)."
+        verifier_note = f"Run aborted cleanly by Kill Switch after {ok_cnt} succeeded tool step(s)."
     elif blocked_cnt > 0:
-        verifier_note = f"Independent guard flagged {blocked_cnt} blocked/limited step(s); {ok_cnt} succeeded."
+        verifier_note = f"Independent guard flagged {blocked_cnt} blocked/failed step(s); {ok_cnt} succeeded."
     elif approval_needed:
-        verifier_note = "All steps verified; consequential external actions held safely at human-approval gate."
+        verifier_note = f"All {ok_cnt} step(s) succeeded; consequential external actions held safely at human-approval gate."
     elif tool_outcomes:
         verifier_note = f"All {ok_cnt} executed tool step(s) verified against grounded sources/workspace."
     else:
@@ -531,6 +533,8 @@ def _build_mission_control(
         "objective": objective.strip()[:120],
         "status": status,
         "steps": tool_outcomes,
+        "succeeded_tools": succeeded_tools,
+        "failed_or_blocked_tools": failed_or_blocked_tools,
         "sources": grounding_sources,
         "approval_required": approval_needed,
         "pending_action_ids": pending_ids,
@@ -538,7 +542,7 @@ def _build_mission_control(
         "verifier": {"passed": blocked_cnt == 0 and status != "cancelled", "note": verifier_note},
         "irreversible_note": "Pending approvals can be cancelled anytime; once confirmed & sent, external emails cannot be un-sent.",
         "elapsed_ms": elapsed_ms,
-        "manual_steps_saved": manual_steps_saved,
+        "estimated_manual_steps_saved": estimated_manual_steps_saved,
     }
 
 
@@ -622,10 +626,12 @@ class ChatOrchestrator:
                     "conversation_id": conv_id,
                     "model_used": "deterministic-local",
                     "used_tools": [],
+                    "succeeded_tools": [],
+                    "failed_or_blocked_tools": [],
                     "cards_count": 0,
                     "sources": [],
                     "elapsed_ms": max(1, int((time.perf_counter() - t_start) * 1000)),
-                    "manual_steps_saved": 1,
+                    "estimated_manual_steps_saved": 1,
                 },
             )
             return
@@ -983,8 +989,10 @@ class ChatOrchestrator:
         )
 
         elapsed_ms = max(1, int((time.perf_counter() - t_start) * 1000))
-        manual_steps_saved = (
-            len(used_tools)
+        succeeded_tools = [str(t["name"]) for t in tool_outcomes if t.get("ok")]
+        failed_or_blocked_tools = [str(t["name"]) for t in tool_outcomes if not t.get("ok")]
+        estimated_manual_steps_saved = (
+            len(succeeded_tools)
             + len(collected_cards)
             + (1 if sanitized_page else 0)
             + (1 if attached_document else 0)
@@ -996,7 +1004,7 @@ class ChatOrchestrator:
             collected_sources=collected_sources,
             collected_cards=collected_cards,
             elapsed_ms=elapsed_ms,
-            manual_steps_saved=manual_steps_saved,
+            estimated_manual_steps_saved=estimated_manual_steps_saved,
             has_page=bool(sanitized_page),
             has_doc=bool(attached_document),
         )
@@ -1020,10 +1028,12 @@ class ChatOrchestrator:
                 "conversation_id": conv_id,
                 "model_used": model_used,
                 "used_tools": used_tools,
+                "succeeded_tools": succeeded_tools,
+                "failed_or_blocked_tools": failed_or_blocked_tools,
                 "cards_count": len(collected_cards),
                 "sources": collected_sources,
                 "elapsed_ms": elapsed_ms,
-                "manual_steps_saved": manual_steps_saved,
+                "estimated_manual_steps_saved": estimated_manual_steps_saved,
                 "mission_control": mission_control,
             },
         )

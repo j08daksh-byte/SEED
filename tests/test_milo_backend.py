@@ -692,24 +692,27 @@ def test_production_startup_user_isolation_and_extension_build(client, monkeypat
     from backend.config import Settings
     from scripts.build_extension import DIST_DIR, build_extension
 
-    # 1. Fail-closed production startup validation
+    # 1. Fail-closed production startup validation (including Postgres vs SQLite mismatch)
     bad_prod = Settings(
         env="production",
         public_base_url="http://127.0.0.1:8788",
         session_secret="too-short",
         allowed_extension_ids=[],
-        database_url="",
+        database_url="postgresql://user:pass@ep-demo.neon.tech/milo?sslmode=require",
         allow_ephemeral_storage=False,
     )
     errs = bad_prod.validate_production_startup()
-    assert len(errs) >= 4
+    assert len(errs) >= 5
+    assert any("PostgreSQL" in e for e in errs)
 
+    monkeypatch.setenv("MILO_DATA_DIR", "/var/data")
     good_prod = Settings(
         env="production",
         public_base_url="https://milo-companion-api.onrender.com",
         session_secret="s" * 40,
         allowed_extension_ids=["dadmlpnkgbcnlieacncnalilhfbgfiga"],
-        database_url="postgresql://user:pass@ep-demo.neon.tech/milo?sslmode=require",
+        database_url="",
+        allow_ephemeral_storage=False,
         google_client_id="cid",
         google_client_secret="csec",
         google_redirect_uri="https://milo-companion-api.onrender.com/api/v1/gmail/oauth/callback",
@@ -1094,7 +1097,9 @@ def test_autonomous_goal_telemetry_and_network_recovery(client, auth_headers):
     assert done_payload is not None
     assert done_payload["elapsed_ms"] >= 1
     assert done_payload["cards_count"] == 4
-    assert done_payload["manual_steps_saved"] >= 10
+    assert done_payload["estimated_manual_steps_saved"] >= 10
+    assert len(done_payload["succeeded_tools"]) == 6
+    assert done_payload["failed_or_blocked_tools"] == []
     assert email_action_id is not None
 
     mc = done_payload["mission_control"]
@@ -1102,6 +1107,9 @@ def test_autonomous_goal_telemetry_and_network_recovery(client, auth_headers):
     assert mc["approval_required"] is True
     assert email_action_id in mc["pending_action_ids"]
     assert len(mc["steps"]) == 6
+    assert len(mc["succeeded_tools"]) == 6
+    assert mc["failed_or_blocked_tools"] == []
+    assert mc["estimated_manual_steps_saved"] >= 10
     assert mc["verifier"]["passed"] is True
     assert "cannot be un-sent" in mc["irreversible_note"].lower()
 

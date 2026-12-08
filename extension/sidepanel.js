@@ -1061,7 +1061,11 @@ function renderMissionControlCard(parentEl, mc, cardsContainer) {
 
   const summary = document.createElement("summary");
   summary.className = "mc-summary";
-  summary.textContent = `🎛 Mission Control · ${statusTag} · ${stepsCnt} step(s) · ${recCnt} receipt(s)${secStr} · ${mc.manual_steps_saved || 0} saved ▾`;
+  const okCount = (mc.succeeded_tools || []).length;
+  const failCount = (mc.failed_or_blocked_tools || []).length;
+  const stepLabel = failCount > 0 ? `${okCount} ok / ${failCount} blocked` : `${okCount} succeeded`;
+  const estSaved = mc.estimated_manual_steps_saved ?? 0;
+  summary.textContent = `🎛 Mission Control · ${statusTag} · ${stepLabel} · ${recCnt} receipt(s)${secStr} · ~${estSaved} est. steps saved ▾`;
   det.appendChild(summary);
 
   const body = document.createElement("div");
@@ -1220,13 +1224,14 @@ async function sendMessage(overrideText = null) {
           addOrUpdateStepPill(turn.progressStrip, "thinking", `✓ ${data.model_used || "Done"}${secLabel}`, "done");
           if (data.mission_control && (data.stage !== "fast_path" || (data.mission_control.steps || []).length > 0)) {
             renderMissionControlCard(turn.contentDiv.parentElement, data.mission_control, turn.cardsContainer);
-          } else if (data.stage !== "fast_path" && ((data.used_tools && data.used_tools.length > 0) || (data.manual_steps_saved || 0) > 1)) {
+          } else if (data.stage !== "fast_path" && ((data.succeeded_tools && data.succeeded_tools.length > 0) || (data.estimated_manual_steps_saved || 0) > 1)) {
             const tBar = document.createElement("div");
             tBar.className = "turn-telemetry";
-            const toolsCnt = (data.used_tools || []).length;
+            const toolsCnt = (data.succeeded_tools || []).length;
+            const failCnt = (data.failed_or_blocked_tools || []).length;
             const cardsCnt = data.cards_count || 0;
-            const savedCnt = data.manual_steps_saved || 0;
-            tBar.textContent = `Verified · ${toolsCnt} tool(s) · ${cardsCnt} card(s)${secLabel} · ${savedCnt} manual steps saved`;
+            const savedCnt = data.estimated_manual_steps_saved || 0;
+            tBar.textContent = `Verified · ${toolsCnt} ok${failCnt ? ` (${failCnt} blocked)` : ""} · ${cardsCnt} card(s)${secLabel} · ~${savedCnt} est. steps saved`;
             turn.contentDiv.parentElement?.appendChild(tBar);
           }
           const sources = data.sources || [];

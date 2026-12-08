@@ -22,8 +22,8 @@
 
 Complete these manual external steps in order when ready to publish:
 
-1. **Provision Database & AI Provider (Zero-Cost / Verified)**
-   - Create a **Neon Free Postgres** database, save the `DATABASE_URL` connection string, and apply `backend/migrations/postgres/001_initial_pg.sql`.
+1. **Provision Durable Storage (`MILO_DATA_DIR`) & Verified AI Provider**
+   - Mount a persistent volume at `/var/data` (`MILO_DATA_DIR=/var/data`) for SQLite (`backend/db.py` blocks ephemeral storage and rejects un-wired `postgresql://` `DATABASE_URL` strings cleanly).
    - Ensure your active `GROQ_API_KEY` (or zero-retention provider agreement) satisfies zero-training terms if enabling `MILO_PROVIDER_NO_TRAINING_CONFIRMED=true` for live Gmail users.
 
 2. **Deploy Hosted Backend on Render**

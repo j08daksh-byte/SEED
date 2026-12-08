@@ -134,9 +134,15 @@ class Settings:
             errors.append("MILO_SESSION_SECRET must be at least 32 characters in production.")
         if not self.allowed_extension_ids:
             errors.append("MILO_ALLOWED_EXTENSION_IDS must explicitly list authorized extension ID(s) in production.")
-        if not self.database_url and not self.allow_ephemeral_storage and not os.getenv("MILO_DATA_DIR"):
+        if self.database_url.lower().startswith(("postgres://", "postgresql://")):
             errors.append(
-                "Configure persistent DATABASE_URL or mounted MILO_DATA_DIR (or set MILO_ALLOW_EPHEMERAL_STORAGE=true for staging)."
+                "DATABASE_URL is set to PostgreSQL, but this backend initializes SQLite (backend/db.py). "
+                "Unset DATABASE_URL and mount a durable disk at MILO_DATA_DIR, or wire a PostgreSQL driver before deploying."
+            )
+        elif self.allow_ephemeral_storage or not os.getenv("MILO_DATA_DIR", "").strip():
+            errors.append(
+                "Production requires durable persistent storage via MILO_DATA_DIR on a mounted disk "
+                "(ephemeral container storage is blocked in production)."
             )
         if self.has_gmail_oauth_client() and not self.google_redirect_uri.startswith("https://"):
             errors.append("GOOGLE_REDIRECT_URI must use https:// in production.")

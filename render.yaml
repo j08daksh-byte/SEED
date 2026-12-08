@@ -17,8 +17,9 @@ services:
         value: qwen/qwen3.8-27b
       - key: MILO_DEMO_MODE
         value: "false"
-      - key: MILO_ALLOW_EPHEMERAL_STORAGE
-        value: "true"
+      # Production requires a persistent disk mounted at MILO_DATA_DIR for SQLite (Postgres runtime is not wired in backend/db.py)
+      - key: MILO_DATA_DIR
+        value: /var/data
       - key: MILO_PUBLIC_BASE_URL
         sync: false
       - key: MILO_SESSION_SECRET
@@ -26,8 +27,6 @@ services:
       - key: MILO_ALLOWED_EXTENSION_IDS
         sync: false
       - key: GROQ_API_KEY
-        sync: false
-      - key: DATABASE_URL
         sync: false
       - key: GOOGLE_CLIENT_ID
         sync: false
