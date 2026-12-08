@@ -175,16 +175,17 @@ class GroqProvider(AIProvider):
             prepared_msgs = _compact_messages_to_budget(messages, tools, in_budget)
 
             for shrink_pass in range(2):
+                actual_est = _estimate_payload_tokens(prepared_msgs, tools) + bounded_max_tokens
                 if quota_reserve_fn is not None:
-                    allowed, qinfo = quota_reserve_fn("groq", active_model)
+                    try:
+                        allowed, qinfo = quota_reserve_fn("groq", active_model, actual_est)
+                    except TypeError:
+                        allowed, qinfo = quota_reserve_fn("groq", active_model)
                     if not allowed:
                         yield AIStreamEvent(
                             kind="error",
                             error_code="quota_budget_reached",
-                            error_message=(
-                                f"Zero-spend safety ceiling reached ({qinfo.get('minute_requests')}/{qinfo.get('max_rpm')} RPM, "
-                                f"{qinfo.get('day_requests')}/{qinfo.get('max_rpd')} RPD). Retry shortly."
-                            ),
+                            error_message="Daily or per-minute AI quota limit reached. Using deterministic tools where available.",
                         )
                         return
 
@@ -234,6 +235,7 @@ class GroqProvider(AIProvider):
     ) -> AsyncIterator[AIStreamEvent]:
         tool_buffer: dict[int, dict[str, str]] = {}
         finish_reason = ""
+        usage_tokens: Optional[int] = None
 
         bounded_tokens = max(64, min(int(max_tokens), 1800))
         kwargs: dict[str, Any] = {
@@ -242,6 +244,7 @@ class GroqProvider(AIProvider):
             "temperature": temperature,
             "max_tokens": bounded_tokens,
             "stream": True,
+            "stream_options": {"include_usage": True},
         }
         if tools:
             kwargs["tools"] = tools
@@ -251,6 +254,9 @@ class GroqProvider(AIProvider):
             async with self._client() as client:
                 stream = await client.chat.completions.create(**kwargs)
                 async for chunk in stream:
+                    u_obj = getattr(chunk, "usage", None)
+                    if u_obj is not None and getattr(u_obj, "total_tokens", None):
+                        usage_tokens = int(u_obj.total_tokens)
                     choices = getattr(chunk, "choices", None) or []
                     if not choices:
                         continue
@@ -294,6 +300,7 @@ class GroqProvider(AIProvider):
                 tool_calls=tool_calls,
                 model_used=model,
                 finish_reason=finish_reason or ("tool_calls" if tool_calls else "stop"),
+                usage_tokens=usage_tokens,
             )
         except groq.AuthenticationError:
             yield AIStreamEvent(

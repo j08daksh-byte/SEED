@@ -34,6 +34,7 @@ class AIStreamEvent:
     tool_calls: list[ToolCall] = field(default_factory=list)
     model_used: str = ""
     finish_reason: str = ""
+    usage_tokens: Optional[int] = None
     error_code: str = ""
     error_message: str = ""
 

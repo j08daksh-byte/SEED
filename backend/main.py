@@ -388,6 +388,7 @@ async def config_status(user: AuthenticatedUser = Depends(require_auth)) -> dict
             "status_note": caps.status_note,
         },
         "gmail": gmail_status,
+        "quota": db.get_quota_summary(provider=caps.provider_name or "groq", user_id=user.user_id),
         "preferences": {
             "mailbox_ai_consent": db.get_bool_setting(c_key, False),
             "demo_mode": demo_mode,

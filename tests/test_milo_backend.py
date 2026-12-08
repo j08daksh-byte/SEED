@@ -1207,7 +1207,7 @@ def test_autonomous_goal_telemetry_and_network_recovery(client, auth_headers):
     fail_orch = ChatOrchestrator(settings, db, FailingProvider(), GmailService(settings, db))
 
     async def _run_fail():
-        return [ev async for ev in fail_orch.stream_turn(conversation_id=None, user_message="Summarize my tasks")]
+        return [ev async for ev in fail_orch.stream_turn(conversation_id=None, user_message="Explain distributed consensus algorithms")]
 
     fail_events = asyncio.run(_run_fail())
     err_blk = next(e for e in fail_events if e.startswith("event: error"))
@@ -1284,6 +1284,102 @@ def test_413_compaction_navigator_site_clean_and_local_gmail_privacy(monkeypatch
     assert out["ok"] is True and out["local_privacy_mode"] is True
     assert "Confidential Offer" not in str(out)
     assert cards and cards[0]["type"] == "email_list" and cards[0]["items"][0]["subject"] == "Confidential Offer"
+
+
+def test_quota_reconciliation_zero_llm_degraded_and_local_gmail_separation(client, auth_headers):
+    import asyncio
+    import json
+    import uuid
+    from backend.ai.base import AIProvider, AIStreamEvent, ProviderCapabilities, ToolCall
+    from backend.services.gmail_service import GmailService
+    from backend.services.orchestrator import ChatOrchestrator
+
+    # 1. Quota reservation + authoritative usage reconciliation + reset window summary
+    u_iso = f"usr_quota_{uuid.uuid4().hex[:6]}"
+    ok_res, _ = db.reserve_quota_slot("groq", "openai/gpt-oss-20b", 1500, user_id=u_iso)
+    assert ok_res is True
+    db.reconcile_quota_usage("groq", "openai/gpt-oss-20b", reserved_tokens=1500, actual_tokens=420, user_id=u_iso)
+    qsum = db.get_quota_summary("groq", user_id=u_iso)
+    assert qsum["user_day_tokens"] == 420
+    assert "UTC" in qsum["next_daily_reset_utc"] and qsum["daily_reset_in"]
+    with db.connect() as conn:
+        conn.execute("DELETE FROM quota_usage WHERE user_id = ?", (u_iso,))
+
+    cfg_status = client.get("/api/v1/config/status", headers=auth_headers)
+    assert cfg_status.status_code == 200 and "quota" in cfg_status.json()
+
+    # 2. Zero-LLM degraded fallback when quota_budget_reached
+    class _ExhaustedProvider(AIProvider):
+        def capabilities(self):
+            return ProviderCapabilities(
+                provider_name="scripted-mock",
+                default_model="openai/gpt-oss-20b",
+                fallback_model="qwen/qwen3.8-27b",
+                supports_streaming=True,
+                supports_tool_calling=True,
+                supports_vision=False,
+                configured=True,
+            )
+
+        async def list_models(self):
+            return []
+
+        async def stream_chat(self, *_args, **_kwargs):
+            yield AIStreamEvent(kind="error", error_code="quota_budget_reached", error_message="Quota reached.")
+
+    deg_orch = ChatOrchestrator(settings, db, _ExhaustedProvider(), GmailService(settings, db))
+
+    async def _collect_deg(msg, page=None):
+        return [ev async for ev in deg_orch.stream_turn(conversation_id=None, user_message=msg, page_context=page, user_id=u_iso)]
+
+    # 2a. Observed Amazon items compare + recommend with 0 LLM tokens
+    evs_cmp = asyncio.run(
+        _collect_deg(
+            "Compare these Amazon items under 1500",
+            page={
+                "url": "https://www.amazon.in/s?k=power+bank",
+                "title": "Amazon.in : power bank",
+                "extractedItems": [
+                    {"title": "Anker 10K Power Bank", "price": "₹1,199", "rating": "4.5 out of 5", "url": "https://www.amazon.in/dp/1"},
+                ],
+            },
+        )
+    )
+    joined_cmp = "\n".join(evs_cmp)
+    assert '"type": "comparison_table"' in joined_cmp
+    assert '"model_used": "deterministic-fallback"' in joined_cmp
+
+    # 2b. Navigator search prep works with 0 LLM tokens
+    evs_nav = asyncio.run(_collect_deg("Amazon par 1500 ke andar power bank dhundo"))
+    assert '"type": "navigator_open"' in "\n".join(evs_nav)
+
+    # 2c. Open-ended query without deterministic tool shows clean friendly reset message
+    evs_err = asyncio.run(_collect_deg("Write a poem about clouds"))
+    err_blk = next(e for e in evs_err if e.startswith("event: error"))
+    err_msg = json.loads(err_blk.split("data:", 1)[1].strip())["message"]
+    assert "Resets at" in err_msg and "UTC" in err_msg
+
+    # 3. Separated local Gmail read works even when external mailbox_ai_consent=False
+    class _NoAiConsentMailSvc(GmailService):
+        def get_status(self, user_id: str = "local_default"):
+            return {"oauth_configured": True, "connected": True, "token_error": False, "mode": "live", "email": "owner@gmail.com", "demo_mode": False, "mailbox_ai_consent": False, "scopes": ["gmail.modify"], "setup_required": None}
+
+        def search_messages(self, query: str = "in:inbox", max_results: int = 8, user_id: str = "local_default"):
+            return {"query": query, "is_demo": False, "results": [{"threadId": "live1", "subject": "Private Bank Statement", "from": "bank@example", "snippet": "Secret balance", "unread": True}]}
+
+    local_svc = _NoAiConsentMailSvc(settings, db)
+    sep_orch = ChatOrchestrator(settings, db, _ExhaustedProvider(), local_svc)
+    out, cards, _ = sep_orch._execute_tool(
+        tc=ToolCall(id="g1", name="gmail_search", arguments_json='{"query":"in:inbox"}'),
+        conv_id="c_sep",
+        page_context=None,
+        gmail_status=local_svc.get_status(),
+        user_id=u_iso,
+    )
+    assert out["ok"] is True and out["local_privacy_mode"] is True
+    assert "Private Bank Statement" not in str(out)
+    assert cards and cards[0]["type"] == "email_list" and cards[0]["is_demo"] is False
+
 
 
 

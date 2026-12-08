@@ -6,7 +6,7 @@ import json
 import sqlite3
 import uuid
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterator, Optional
 
@@ -737,3 +737,85 @@ class Database:
                 """,
                 (user_id, provider, model, day_key, min_key, max(1, int(estimated_tokens)), now),
             )
+
+    def reconcile_quota_usage(
+        self,
+        provider: str,
+        model: str,
+        reserved_tokens: int,
+        actual_tokens: int,
+        user_id: str = "local_default",
+    ) -> None:
+        """Reconcile conservative pre-call token reservation with authoritative provider usage."""
+        delta = int(actual_tokens) - max(0, int(reserved_tokens))
+        if delta == 0 or actual_tokens <= 0:
+            return
+        now_dt = datetime.now(timezone.utc)
+        day_key = now_dt.strftime("%Y-%m-%d")
+        min_key = now_dt.strftime("%Y-%m-%dT%H:%M")
+        now = now_dt.isoformat()
+        with self.connect() as conn:
+            for scope_uid in ("__global__", user_id):
+                conn.execute(
+                    """
+                    UPDATE quota_usage
+                    SET estimated_tokens = MAX(0, estimated_tokens + ?),
+                        model = ?,
+                        updated_at = ?
+                    WHERE user_id = ? AND provider = ? AND window_day = ? AND window_minute = ?
+                    """,
+                    (delta, model, now, scope_uid, provider, day_key, min_key),
+                )
+
+    def get_quota_summary(self, provider: str = "groq", user_id: str = "local_default") -> dict[str, Any]:
+        now_dt = datetime.now(timezone.utc)
+        day_key = now_dt.strftime("%Y-%m-%d")
+        min_key = now_dt.strftime("%Y-%m-%dT%H:%M")
+        next_day = (now_dt + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+        sec_to_day = max(1, int((next_day - now_dt).total_seconds()))
+        hrs, rem_m = divmod(sec_to_day // 60, 60)
+        daily_reset_in = f"{hrs}h {rem_m}m" if hrs else f"{rem_m}m"
+        sec_to_min = max(1, 60 - now_dt.second)
+
+        u_max_rpm = 24 if user_id == "local_default" else 12
+        u_max_rpd = 800 if user_id == "local_default" else 250
+        u_max_tpd = 160000 if user_id == "local_default" else 60000
+
+        with self.connect() as conn:
+            def _read(scope_uid: str) -> tuple[int, int, int]:
+                d_row = conn.execute(
+                    "SELECT COALESCE(SUM(requests), 0) AS reqs, COALESCE(SUM(estimated_tokens), 0) AS toks "
+                    "FROM quota_usage WHERE user_id = ? AND provider = ? AND window_day = ?",
+                    (scope_uid, provider, day_key),
+                ).fetchone()
+                m_row = conn.execute(
+                    "SELECT COALESCE(SUM(requests), 0) AS reqs FROM quota_usage WHERE user_id = ? AND provider = ? AND window_minute = ?",
+                    (scope_uid, provider, min_key),
+                ).fetchone()
+                return (
+                    int(m_row["reqs"]) if m_row else 0,
+                    int(d_row["reqs"]) if d_row else 0,
+                    int(d_row["toks"]) if d_row else 0,
+                )
+
+            g_min, g_day, g_tok = _read("__global__")
+            u_min, u_day, u_tok = _read(user_id)
+
+        return {
+            "provider": provider,
+            "minute_requests": g_min,
+            "max_rpm": 24,
+            "day_requests": g_day,
+            "max_rpd": 800,
+            "day_tokens": g_tok,
+            "max_tpd": 160000,
+            "user_minute_requests": u_min,
+            "user_max_rpm": u_max_rpm,
+            "user_day_requests": u_day,
+            "user_max_rpd": u_max_rpd,
+            "user_day_tokens": u_tok,
+            "user_max_tpd": u_max_tpd,
+            "next_daily_reset_utc": next_day.strftime("%H:%M UTC (%Y-%m-%d)"),
+            "daily_reset_in": daily_reset_in,
+            "minute_reset_seconds": sec_to_min,
+        }

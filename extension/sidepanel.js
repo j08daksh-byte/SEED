@@ -56,6 +56,7 @@ const el = {
   lnkTermsService: document.getElementById("lnkTermsService"),
   setBackendNote: document.getElementById("setBackendNote"),
   setAiNote: document.getElementById("setAiNote"),
+  setQuotaNote: document.getElementById("setQuotaNote"),
   setGmailNote: document.getElementById("setGmailNote"),
   localPairControls: document.getElementById("localPairControls"),
   prodAuthControls: document.getElementById("prodAuthControls"),
@@ -309,6 +310,12 @@ async function refreshBackendStatus() {
     el.setAiNote.textContent = ai.configured
       ? `${ai.status_note} | Vision: ${ai.supports_vision ? ai.vision_model : "Text-only"}`
       : "GROQ_API_KEY missing. Enter it below to activate AI responses.";
+    const quota = cfg.quota;
+    if (el.setQuotaNote && quota) {
+      el.setQuotaNote.textContent =
+        `Quota: ${quota.user_day_tokens.toLocaleString()} / ${quota.user_max_tpd.toLocaleString()} est. tokens ` +
+        `(${quota.user_day_requests}/${quota.user_max_rpd} reqs) · Resets ${quota.next_daily_reset_utc} (in ${quota.daily_reset_in})`;
+    }
     if (ai.default_model) {
       el.selModel.value = ai.default_model;
     }
@@ -1406,7 +1413,25 @@ el.btnVoiceMic?.addEventListener("click", () => {
     }
   };
   rec.onerror = (ev) => {
-    showBanner(`Voice input unavailable (${ev.error || "permission denied"}). You can type directly.`, [{ label: "Dismiss", primary: false, onClick: hideBanner }]);
+    const errCode = ev.error || "permission denied";
+    if (errCode === "not-allowed" || errCode === "service-not-allowed") {
+      showBanner(
+        "Microphone permission is blocked in this side panel. Grant access once in a dedicated tab, or type directly.",
+        [
+          {
+            label: "Enable Mic Access",
+            primary: true,
+            onClick: () => {
+              chrome.tabs?.create({ url: chrome.runtime.getURL("mic_setup.html") });
+              hideBanner();
+            }
+          },
+          { label: "Type Instead", primary: false, onClick: hideBanner }
+        ]
+      );
+      return;
+    }
+    showBanner(`Voice input unavailable (${errCode}). You can type directly.`, [{ label: "Dismiss", primary: false, onClick: hideBanner }]);
   };
   rec.onend = () => {
     activeRecognition = null;

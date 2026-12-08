@@ -798,8 +798,15 @@ class ChatOrchestrator:
                 yield _sse("error", {"code": "ineligible_model", "message": elig_reason})
                 return
 
-        def _reserve_quota(prov: str, mdl: str) -> tuple[bool, dict[str, int]]:
-            est = compactor.estimate_tokens(" ".join(str(m.get("content") or "") for m in llm_messages)) + 300
+        last_reserved = {"tokens": 0}
+
+        def _reserve_quota(prov: str, mdl: str, est_override: Optional[int] = None) -> tuple[bool, dict[str, int]]:
+            est = (
+                max(1, int(est_override))
+                if est_override is not None
+                else compactor.estimate_tokens(" ".join(str(m.get("content") or "") for m in llm_messages)) + 300
+            )
+            last_reserved["tokens"] = est
             if user_id == "local_default":
                 return self.db.reserve_quota_slot(
                     prov, mdl, est, user_id=user_id, user_max_rpm=24, user_max_rpd=800, user_max_tpd=160000
@@ -844,6 +851,14 @@ class ChatOrchestrator:
                     tool_calls = ev.tool_calls
                     if ev.model_used:
                         model_used = ev.model_used
+                    if ev.usage_tokens and last_reserved["tokens"] > 0 and caps.provider_name != "scripted-mock":
+                        self.db.reconcile_quota_usage(
+                            caps.provider_name,
+                            model_used,
+                            last_reserved["tokens"],
+                            ev.usage_tokens,
+                            user_id=user_id,
+                        )
                 elif ev.kind == "error":
                     had_error = True
                     fallback_model = caps.fallback_model or self.settings.fallback_model
@@ -857,19 +872,69 @@ class ChatOrchestrator:
                             },
                         )
                         recovery_note = (
-                            f"\n\n*(Note: Live AI phrasing hit a temporary provider limit `{ev.error_code}`, "
-                            f"but {len(used_tools)} verified tool action(s) and confirmation card(s) above are ready.)*"
+                            f"\n\n*(AI phrasing paused due to `{ev.error_code}`, "
+                            f"but {len(used_tools)} completed tool action(s) above are ready.)*"
                         )
                         final_text += recovery_note
                         yield _sse("delta", {"text": recovery_note})
                         had_error = False
                         recovered_after_tools = True
                         break
+                    # Zero-LLM degraded fallback when quota exhausted or provider offline on turn 0
+                    if round_idx == 0 and ev.error_code in (
+                        "quota_budget_reached",
+                        "rate_limited",
+                        "network_unreachable",
+                        "network_timeout",
+                        "missing_api_key",
+                    ):
+                        deg_text, deg_cards, deg_sources, deg_tools = self._run_degraded_zero_llm_fallback(
+                            user_message=user_message,
+                            page_context=page_context,
+                            attached_document=attached_document,
+                            gmail_status=gmail_status,
+                            user_id=user_id,
+                        )
+                        if deg_cards or (deg_text and ev.error_code != "missing_api_key"):
+                            q_sum = self.db.get_quota_summary(caps.provider_name or "groq", user_id=user_id)
+                            reset_hint = (
+                                f" Daily quota resets at {q_sum['next_daily_reset_utc']} (in {q_sum['daily_reset_in']})."
+                                if ev.error_code == "quota_budget_reached"
+                                else ""
+                            )
+                            yield _sse(
+                                "status",
+                                {"stage": "degraded_local", "label": "Zero-LLM deterministic mode active"},
+                            )
+                            for dc in deg_cards:
+                                collected_cards.append(dc)
+                                yield _sse("card", dc)
+                            for ds in deg_sources:
+                                if ds not in collected_sources:
+                                    collected_sources.append(ds)
+                            for dt in deg_tools:
+                                used_tools.append(dt["name"])
+                                tool_outcomes.append(dt)
+                            full_deg = f"*(Offline / quota fallback — no AI tokens used.{reset_hint})*\n\n{deg_text}"
+                            final_text = full_deg
+                            model_used = "deterministic-fallback"
+                            yield _sse("delta", {"text": full_deg})
+                            had_error = False
+                            recovered_after_tools = True
+                            break
+
+                    err_msg = ev.error_message
+                    if ev.error_code == "quota_budget_reached":
+                        q_sum = self.db.get_quota_summary(caps.provider_name or "groq", user_id=user_id)
+                        err_msg = (
+                            f"Daily AI quota reached — deterministic tools (Amazon compare, local Gmail, tasks, PDFs) remain available. "
+                            f"Resets at {q_sum['next_daily_reset_utc']} (in {q_sum['daily_reset_in']})."
+                        )
                     yield _sse(
                         "error",
                         {
                             "code": ev.error_code,
-                            "message": ev.error_message,
+                            "message": err_msg,
                             "recoverable": ev.error_code in ("rate_limited", "network_timeout", "network_unreachable", "upstream_error", "model_unavailable"),
                             "fallback_model": fallback_model if fallback_model and fallback_model != model_used else None,
                             "completed_tools_before_error": list(used_tools),
@@ -1117,30 +1182,12 @@ class ChatOrchestrator:
         bound_email = gmail_status.get("email")
 
         if tc.name in mail_tools and gmail_status.get("connected"):
-            if not gmail_status.get("mailbox_ai_consent"):
-                cards.append(
-                    {
-                        "type": "consent_required",
-                        "title": "Mailbox AI Processing Consent Required",
-                        "description": (
-                            f"Live Gmail ({bound_email}) is connected. Before sending mailbox contents to the AI model, "
-                            "please grant informed permission below."
-                        ),
-                    }
-                )
-                return (
-                    {
-                        "ok": False,
-                        "error": "Mailbox AI consent has not been granted yet. Ask the user to approve the consent card.",
-                        "summary": "Waiting for mailbox AI consent",
-                    },
-                    cards,
-                    sources,
-                )
             comp_ok, comp_reason = verify_provider_mailbox_compliance(self.ai.capabilities().provider_name, self.settings)
-            if not comp_ok:
-                # Privacy-preserving local execution path: display read-only mailbox results in local UI
-                # without transmitting sensitive email bodies/headers to an unverified external LLM.
+            external_ai_allowed = bool(gmail_status.get("mailbox_ai_consent")) and comp_ok
+
+            # Local read-only execution is authorized by OAuth connection itself;
+            # raw mailbox text is NEVER sent to external AI unless consent AND compliance both pass.
+            if not external_ai_allowed:
                 if tc.name == "gmail_search":
                     res = self.gmail.search_messages(
                         query=str(args.get("query") or "in:inbox"),
@@ -1197,6 +1244,26 @@ class ChatOrchestrator:
                             "message_count": len(msgs),
                             "note": "Displayed thread locally in UI without sending email body to external AI.",
                             "summary": f"Loaded {len(msgs)} message(s) locally (privacy-preserved)",
+                        },
+                        cards,
+                        sources,
+                    )
+                if not gmail_status.get("mailbox_ai_consent"):
+                    cards.append(
+                        {
+                            "type": "consent_required",
+                            "title": "Mailbox AI Processing Consent Required",
+                            "description": (
+                                f"Live Gmail ({bound_email}) is connected. Read-only inbox display runs locally; "
+                                "grant AI processing permission below if you want the AI model to draft/analyze mailbox threads."
+                            ),
+                        }
+                    )
+                    return (
+                        {
+                            "ok": False,
+                            "error": "Mailbox AI consent has not been granted yet.",
+                            "summary": "Waiting for mailbox AI consent",
                         },
                         cards,
                         sources,
@@ -1649,3 +1716,90 @@ class ChatOrchestrator:
             return {"ok": False, "error": str(exc), "summary": "Gmail authorization required"}, cards, sources
         except Exception as exc:
             return {"ok": False, "error": str(exc), "summary": f"Tool error: {exc}"}, cards, sources
+
+    def _run_degraded_zero_llm_fallback(
+        self,
+        user_message: str,
+        page_context: Optional[dict[str, Any]],
+        attached_document: Optional[dict[str, Any]],
+        gmail_status: dict[str, Any],
+        user_id: str,
+    ) -> tuple[str, list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
+        """Execute deterministic capabilities cleanly when AI quota is exhausted or provider is offline."""
+        lower = (user_message or "").lower()
+        cards: list[dict[str, Any]] = []
+        sources: list[dict[str, Any]] = []
+        tools_meta: list[dict[str, Any]] = []
+        text_parts: list[str] = []
+
+        # 1. Observed product comparison on captured page
+        if page_context and page_context.get("extractedItems"):
+            parsed_nav = parse_navigation_intent(user_message)
+            comp = build_grounded_comparison(
+                captured_items=page_context["extractedItems"],
+                max_budget=parsed_nav.max_budget,
+                source_url=str(page_context.get("url") or ""),
+            )
+            if comp["items"]:
+                cards.append({"type": "comparison_table", **comp})
+                rec = comp.get("recommendation") or {}
+                text_parts.append(
+                    f"Compared **{comp['observed_count']}** observed listing(s)."
+                    + (f" **Top pick:** {rec.get('title')} — {rec.get('reason')}" if rec else "")
+                )
+                tools_meta.append({"name": "navigator_compare_observed", "permission_level": "READ_ONLY", "ok": True, "summary": f"Compared {comp['observed_count']} observed items"})
+
+        # 2. Bounded browser navigation search prep
+        elif any(k in lower for k in ("amazon", "flipkart", "power bank", "search", "find", "dhundo", "dikhao", "under", "ke andar", "budget", "shop", "github", "wikipedia", "docs")):
+            parsed = parse_navigation_intent(user_message)
+            cards.append(
+                {
+                    "type": "navigator_open",
+                    "site_name": parsed.site_name,
+                    "site_domain": parsed.site_domain,
+                    "query": parsed.query,
+                    "max_budget": parsed.max_budget,
+                    "currency": parsed.currency,
+                    "url": parsed.search_url,
+                    "note": parsed.note,
+                }
+            )
+            sources.append({"title": f"{parsed.site_name} Search", "url": parsed.search_url})
+            text_parts.append(f"Prepared **{parsed.site_name}** search for `{parsed.query}`" + (f" (budget {parsed.currency} {parsed.max_budget})" if parsed.max_budget else "") + ". Click **Open & Research** below.")
+            tools_meta.append({"name": "navigator_prepare_search", "permission_level": "READ_ONLY", "ok": True, "summary": f"Prepared {parsed.site_name} search URL"})
+
+        # 3. Local read-only Gmail search (or Demo sandbox)
+        if any(k in lower for k in ("mail", "email", "gmail", "inbox", "unread", "deadline", "thread")) and (
+            gmail_status.get("connected") or gmail_status.get("demo_mode")
+        ):
+            res = self.gmail.search_messages(query="in:inbox", max_results=6, user_id=user_id)
+            cnt = len(res.get("results", []))
+            cards.append({"type": "email_list", "is_demo": bool(res.get("is_demo")), "query": "in:inbox", "items": res.get("results", [])[:6]})
+            text_parts.append(f"Loaded **{cnt}** recent mailbox thread(s) locally.")
+            tools_meta.append({"name": "gmail_search", "permission_level": "READ_ONLY", "ok": True, "summary": f"Loaded {cnt} thread(s) locally"})
+
+        # 4. Daily prioritized execution plan
+        if any(k in lower for k in ("plan", "task", "schedule", "priority", "todo", "daily")):
+            plan = build_daily_execution_plan(self.db, user_id=user_id)
+            cards.append({"type": "daily_plan", **plan})
+            text_parts.append(f"Built daily schedule with **{len(plan['scheduled_blocks'])}** task block(s) for {plan['date']}.")
+            tools_meta.append({"name": "task_daily_plan", "permission_level": "READ_ONLY", "ok": True, "summary": f"Planned {len(plan['scheduled_blocks'])} task(s)"})
+
+        # 5. Attached document local preview
+        if attached_document and attached_document.get("extracted_text"):
+            fname = str(attached_document.get("filename") or "document")
+            preview = sanitize_text(str(attached_document.get("extracted_text") or ""))[:600]
+            text_parts.append(f"**{fname}** extracted locally ({attached_document.get('char_count', len(preview))} chars):\n> {preview[:320]}...")
+
+        # 6. Local FTS5 memory lookup only when explicitly asked about saved notes/memory
+        if not cards and not text_parts and any(k in lower for k in ("remember", "saved", "notes", "memory")):
+            hits = self.memory.search(user_message, limit=3, user_id=user_id)
+            if hits:
+                lines = [
+                    f"- **{h.source_path}**: {re.sub(r'</?UNTRUSTED_PAGE_CONTEXT>', '', sanitize_text(h.content[:180])).strip()}"
+                    for h in hits
+                ]
+                text_parts.append("Relevant saved local notes:\n" + "\n".join(lines))
+                tools_meta.append({"name": "memory_search", "permission_level": "READ_ONLY", "ok": True, "summary": f"Found {len(hits)} local note(s)"})
+
+        return "\n\n".join(text_parts), cards, sources, tools_meta

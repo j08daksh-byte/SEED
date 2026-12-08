@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>MILO — Microphone Permission Setup</title>
+  <style>
+    body {
+      margin: 0; font-family: "Segoe UI", system-ui, sans-serif;
+      background: #090d12; color: #eef2f7; display: grid; place-items: center; min-height: 100vh;
+    }
+    .box {
+      max-width: 440px; background: #101720; border: 1px solid rgba(148,163,184,0.2);
+      border-radius: 14px; padding: 24px; line-height: 1.6;
+    }
+    h2 { margin-top: 0; color: #2dd4bf; font-size: 18px; }
+    p { color: #94a3b8; font-size: 13.5px; }
+    button {
+      background: #14b8a6; color: #042f2e; font-weight: 700; border: none;
+      border-radius: 8px; padding: 10px 16px; cursor: pointer; font-size: 13px;
+    }
+    .ok { color: #34d399; font-weight: 600; }
+    .err { color: #f87171; }
+  </style>
+</head>
+<body>
+  <div class="box">
+    <h2>Enable Microphone for MILO Voice Input</h2>
+    <p>Edge and Chrome side panels cannot display the automatic microphone permission prompt inline. Grant permission once in this tab so voice dictation works inside the MILO side panel.</p>
+    <button id="btnGrantMic" type="button">Allow Microphone Access</button>
+    <p id="micStatus" class="muted"></p>
+  </div>
+  <script src="mic_setup.js"></script>
+</body>
+</html>
