@@ -141,13 +141,22 @@ def parse_navigation_intent(
             if m2:
                 detected_budget = int(m2.group(1))
 
-    # Clean product/search phrase from Hinglish/English filler
+    # Clean product/search phrase from Hinglish/English filler and accidental site: operators
     cleaned_q = text
+    site_op = re.search(r"\bsite:([a-z0-9.-]+)", lower)
+    if site_op and not site_hint:
+        op_dom = site_op.group(1).replace("www.", "")
+        for dom in APPROVED_SITES:
+            if dom in op_dom or op_dom in dom:
+                domain = dom
+                break
+
     filler_patterns = [
-        r"\b(amazon|flipkart|linkedin|github|google)\s+(par|pe|on|in)?\b",
+        r"\bsite:\S+",
+        r"\b(amazon|flipkart|linkedin|github|google)\s*(?:\.(?:in|com))?\s*(par|pe|on|in)?\b",
         r"(?:₹|rs\.?|inr|\$)\s*\d{2,6}",
-        r"\b\d{2,6}\s*(?:ke\s+andar|tak|rupaye|rupees)\b",
-        r"\b(under|below|ke\s+andar|best|top|find\s+karo|search\s+karo|dhundo|dikhao|find|search|for|me|please|karo|batao)\b",
+        r"\b\d{2,6}\s*(?:ke\s+andar|ke\s+niche|tak|rupaye|rupees)\b",
+        r"\b(under|below|within|ke\s+andar|ke\s+niche|best|top|find\s+karo|search\s+karo|dhundo|dikhao|find|search|for|me|please|karo|batao)\b",
     ]
     for pat in filler_patterns:
         cleaned_q = re.sub(pat, " ", cleaned_q, flags=re.I)
@@ -193,6 +202,7 @@ def build_grounded_comparison(
         price_raw = str(item.get("price") or "").strip()
         rating_raw = str(item.get("rating") or "").strip()
         link = str(item.get("url") or source_url or "").strip()
+        sponsored = bool(item.get("sponsored"))
 
         numeric_price: Optional[float] = None
         if price_raw:
@@ -202,6 +212,15 @@ def build_grounded_comparison(
                     numeric_price = float(num_match.group(0).replace(",", ""))
                 except ValueError:
                     numeric_price = None
+
+        numeric_rating: Optional[float] = None
+        if rating_raw:
+            r_match = re.search(r"(\d(?:\.\d+)?)", rating_raw)
+            if r_match:
+                try:
+                    numeric_rating = float(r_match.group(1))
+                except ValueError:
+                    numeric_rating = None
 
         within_budget: Optional[bool] = None
         if max_budget is not None and numeric_price is not None:
@@ -213,15 +232,53 @@ def build_grounded_comparison(
                 "price": price_raw or "Not observed on page",
                 "numeric_price": numeric_price,
                 "rating": rating_raw or "Not observed on page",
+                "numeric_rating": numeric_rating,
                 "within_budget": within_budget,
+                "sponsored": sponsored,
+                "specs_status": "Specs not listed on search card",
                 "url": link,
             }
         )
+
+    # Deterministic grounded recommendation (works cleanly even when AI inference is unavailable)
+    eligible = [it for it in cleaned_items if it["within_budget"] is not False and it["numeric_price"] is not None]
+    pool = eligible or [it for it in cleaned_items if it["numeric_price"] is not None] or cleaned_items
+    recommendation: Optional[dict[str, Any]] = None
+    if pool:
+        best = max(
+            pool,
+            key=lambda it: (
+                1 if it["within_budget"] is True else 0,
+                0 if it["sponsored"] else 1,
+                it["numeric_rating"] or 0.0,
+                -(it["numeric_price"] or 1e9),
+            ),
+        )
+        caveats: list[str] = []
+        if best["sponsored"]:
+            caveats.append("Marked as Sponsored listing")
+        if best["numeric_rating"] is None:
+            caveats.append("Rating not shown on search card")
+        if max_budget is not None and best["within_budget"] is False:
+            caveats.append(f"Over target budget ({max_budget})")
+        recommendation = {
+            "title": best["title"],
+            "price": best["price"],
+            "rating": best["rating"],
+            "sponsored": best["sponsored"],
+            "url": best["url"],
+            "reason": (
+                f"Best observed {'within-budget ' if best['within_budget'] else ''}option at {best['price']}"
+                + (f" ({best['rating']})" if best["numeric_rating"] is not None else " (rating unavailable)")
+                + (f" — {'; '.join(caveats)}." if caveats else ".")
+            ),
+        }
 
     return {
         "observed_count": len(cleaned_items),
         "max_budget": max_budget,
         "source_url": source_url,
         "items": cleaned_items,
-        "disclaimer": "All prices, ratings, and links above are strictly from the currently permitted page DOM (never fabricated).",
+        "recommendation": recommendation,
+        "disclaimer": "Prices, ratings, and sponsored flags are strictly from observed DOM cards (specs not listed unless opened).",
     }

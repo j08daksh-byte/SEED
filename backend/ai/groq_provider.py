@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import re
 from typing import Any, AsyncIterator, Callable, Optional
 
 import groq
@@ -15,6 +17,7 @@ from backend.ai.base import (
     ToolCall,
 )
 from backend.config import Settings
+from backend.services.context_compactor import ContextCompactor
 
 # Adapted from MILO FreeProviderAdapter allowlist & $0.00 spend guard
 ALLOWED_FREE_MODELS: tuple[str, ...] = (
@@ -23,6 +26,55 @@ ALLOWED_FREE_MODELS: tuple[str, ...] = (
     "qwen/qwen3.8-27b",
 )
 ENTERPRISE_ONLY_MODELS: tuple[str, ...] = ("llama-3.3-70b-versatile",)
+
+# Conservative per-model input token budgets leaving wide headroom for output + free TPM ceilings
+MODEL_INPUT_TOKEN_BUDGET: dict[str, tuple[int, int]] = {
+    "openai/gpt-oss-20b": (4500, 950),
+    "qwen/qwen3.8-27b": (4200, 900),
+    "openai/gpt-oss-120b": (5500, 1100),
+}
+_COMPACTOR = ContextCompactor()
+
+
+def _sanitize_provider_error(raw: str) -> str:
+    cleaned = re.sub(r"org_[a-zA-Z0-9]+", "[org]", str(raw or ""))
+    cleaned = re.sub(r"https?://console\.groq\.com/\S+", "", cleaned)
+    cleaned = re.sub(r"Error code:\s*\d+\s*-\s*\{.*\}", "", cleaned, flags=re.S).strip()
+    return cleaned[:180] or "Temporary AI provider limit reached."
+
+
+def _estimate_payload_tokens(messages: list[dict[str, Any]], tools: Optional[list[dict[str, Any]]]) -> int:
+    total = _COMPACTOR.estimate_tokens(json.dumps(tools or [], ensure_ascii=False)) if tools else 0
+    for m in messages:
+        c = m.get("content")
+        total += _COMPACTOR.estimate_tokens(c if isinstance(c, str) else json.dumps(c or "", ensure_ascii=False)) + 6
+    return total
+
+
+def _compact_messages_to_budget(
+    messages: list[dict[str, Any]],
+    tools: Optional[list[dict[str, Any]]],
+    max_input_tokens: int,
+) -> list[dict[str, Any]]:
+    """Trim older history and compact oversized text blocks cleanly before inference."""
+    out = [dict(m) for m in messages]
+    if _estimate_payload_tokens(out, tools) <= max_input_tokens:
+        return out
+
+    # 1. Drop older middle history turns first (preserve system[0] and latest user/tool messages)
+    while len(out) > 4 and _estimate_payload_tokens(out, tools) > max_input_tokens:
+        # Remove index 1 (oldest non-system message) if not a tool reply tied to index 2
+        out.pop(1)
+
+    # 2. Compact non-system string contents progressively if still above budget
+    for cap_chars in (3000, 1800, 1100):
+        if _estimate_payload_tokens(out, tools) <= max_input_tokens:
+            break
+        for idx in range(1, len(out)):
+            c = out[idx].get("content")
+            if isinstance(c, str) and len(c) > cap_chars:
+                out[idx]["content"] = _COMPACTOR.compact_prompt(c, max_chars=cap_chars)
+    return out
 
 
 class GroqProvider(AIProvider):
@@ -118,44 +170,56 @@ class GroqProvider(AIProvider):
 
         last_error: Optional[AIStreamEvent] = None
         for idx, active_model in enumerate(candidate_models):
-            if quota_reserve_fn is not None:
-                allowed, qinfo = quota_reserve_fn("groq", active_model)
-                if not allowed:
-                    yield AIStreamEvent(
-                        kind="error",
-                        error_code="quota_budget_reached",
-                        error_message=(
-                            f"Zero-spend safety ceiling reached before request (global {qinfo.get('minute_requests')}/{qinfo.get('max_rpm')} RPM, "
-                            f"{qinfo.get('day_requests')}/{qinfo.get('max_rpd')} RPD, {qinfo.get('day_tokens')}/{qinfo.get('max_tpd')} TPD | "
-                            f"user {qinfo.get('user_minute_requests')}/{qinfo.get('user_max_rpm')} RPM, "
-                            f"{qinfo.get('user_day_tokens')}/{qinfo.get('user_max_tpd')} TPD)."
-                        ),
-                    )
-                    return
+            in_budget, max_out = MODEL_INPUT_TOKEN_BUDGET.get(active_model, (4500, 950))
+            bounded_max_tokens = min(int(max_tokens), max_out)
+            prepared_msgs = _compact_messages_to_budget(messages, tools, in_budget)
 
-            emitted_any = False
-            async for event in self._stream_once(
-                messages=messages,
-                tools=tools,
-                model=active_model,
-                temperature=temperature,
-                max_tokens=max_tokens,
-            ):
-                if event.kind == "error":
-                    last_error = event
-                    if not emitted_any and idx < len(candidate_models) - 1 and event.error_code in {
-                        "rate_limited",
-                        "model_unavailable",
-                        "upstream_error",
-                        "network_timeout",
-                    }:
-                        break
+            for shrink_pass in range(2):
+                if quota_reserve_fn is not None:
+                    allowed, qinfo = quota_reserve_fn("groq", active_model)
+                    if not allowed:
+                        yield AIStreamEvent(
+                            kind="error",
+                            error_code="quota_budget_reached",
+                            error_message=(
+                                f"Zero-spend safety ceiling reached ({qinfo.get('minute_requests')}/{qinfo.get('max_rpm')} RPM, "
+                                f"{qinfo.get('day_requests')}/{qinfo.get('max_rpd')} RPD). Retry shortly."
+                            ),
+                        )
+                        return
+
+                emitted_any = False
+                retry_smaller = False
+                async for event in self._stream_once(
+                    messages=prepared_msgs,
+                    tools=tools,
+                    model=active_model,
+                    temperature=temperature,
+                    max_tokens=bounded_max_tokens,
+                ):
+                    if event.kind == "error":
+                        last_error = event
+                        if not emitted_any and event.error_code == "payload_too_large" and shrink_pass == 0:
+                            # Shrink request aggressively rather than blindly resubmitting the oversized payload
+                            prepared_msgs = _compact_messages_to_budget(prepared_msgs, tools, max(2000, in_budget // 2))
+                            bounded_max_tokens = min(bounded_max_tokens, 600)
+                            retry_smaller = True
+                            break
+                        if not emitted_any and idx < len(candidate_models) - 1 and event.error_code in {
+                            "rate_limited",
+                            "model_unavailable",
+                            "upstream_error",
+                            "network_timeout",
+                        }:
+                            break
+                        yield event
+                        return
+                    emitted_any = True
                     yield event
+                else:
                     return
-                emitted_any = True
-                yield event
-            else:
-                return
+                if not retry_smaller:
+                    break
 
         if last_error:
             yield last_error
@@ -238,34 +302,46 @@ class GroqProvider(AIProvider):
                 error_message="Groq API key was rejected (401). Please update GROQ_API_KEY in Settings.",
             )
         except groq.RateLimitError as exc:
+            raw = str(exc)
+            lower = raw.lower()
+            is_oversized = "request too large" in lower or ("requested" in lower and "limit" in lower and "please try again" not in lower)
             yield AIStreamEvent(
                 kind="error",
-                error_code="rate_limited",
-                error_message=f"Groq rate limit reached for {model}: {exc}",
+                error_code="payload_too_large" if is_oversized else "rate_limited",
+                error_message=(
+                    "Request context was too large for free-tier limits; compacting and retrying."
+                    if is_oversized
+                    else f"Temporary free-tier rate limit on {model}; please retry in a few seconds."
+                ),
             )
         except groq.APITimeoutError:
             yield AIStreamEvent(
                 kind="error",
                 error_code="network_timeout",
-                error_message="AI provider request timed out. Please retry or check your connection.",
+                error_message="AI provider timed out. Please retry.",
             )
-        except groq.APIConnectionError as exc:
+        except groq.APIConnectionError:
             yield AIStreamEvent(
                 kind="error",
                 error_code="network_unreachable",
-                error_message=f"Could not reach Groq API ({exc.__class__.__name__}). Demo Mode remains available offline.",
+                error_message="AI provider temporarily unreachable. Local tools and Demo Mode remain available.",
             )
         except groq.APIStatusError as exc:
             msg = str(exc)
-            code = "model_unavailable" if (exc.status_code in (400, 404) and "model" in msg.lower()) else "upstream_error"
-            yield AIStreamEvent(
-                kind="error",
-                error_code=code,
-                error_message=f"Groq API error ({exc.status_code}): {msg[:240]}",
-            )
+            lower = msg.lower()
+            if exc.status_code == 413 or "request too large" in lower:
+                code = "payload_too_large"
+                clean_msg = "Request exceeded model token budget; retrying with compact context."
+            elif exc.status_code in (400, 404) and "model" in lower:
+                code = "model_unavailable"
+                clean_msg = f"Model {model} unavailable; failing over."
+            else:
+                code = "upstream_error"
+                clean_msg = f"AI provider error ({exc.status_code}): {_sanitize_provider_error(msg)}"
+            yield AIStreamEvent(kind="error", error_code=code, error_message=clean_msg)
         except groq.APIError as exc:
             yield AIStreamEvent(
                 kind="error",
                 error_code="upstream_error",
-                error_message=f"Groq stream error ({exc.__class__.__name__}): {str(exc)[:240]}",
+                error_message=f"AI stream error: {_sanitize_provider_error(str(exc))}",
             )

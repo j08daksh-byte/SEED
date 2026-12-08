@@ -1138,6 +1138,36 @@ html, body {
   background: var(--surface-2);
 }
 
+.msg-bubble,
+.action-card,
+.comp-table td,
+.email-row,
+.source-link {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.action-card {
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+.rec-banner {
+  margin-top: 6px;
+  padding: 7px 9px;
+  border-radius: 8px;
+  border: 1px solid rgba(45, 212, 191, 0.32);
+  background: rgba(20, 184, 166, 0.08);
+  font-size: 11px;
+  color: var(--text);
+}
+
+.btn-chip.active {
+  background: var(--teal);
+  color: #042f2e;
+  font-weight: 700;
+}
+
 .mc-note {
   font-size: 10px;
   color: var(--amber);

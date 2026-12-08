@@ -24,11 +24,7 @@ const state = {
 const el = {
   statusBackend: document.getElementById("statusBackend"),
   statusMail: document.getElementById("statusMail"),
-  lensDot: document.getElementById("lensDot"),
-  lensTitle: document.getElementById("lensTitle"),
-  lensSubtitle: document.getElementById("lensSubtitle"),
   btnCapturePage: document.getElementById("btnCapturePage"),
-  btnClearPage: document.getElementById("btnClearPage"),
   btnScreenshot: document.getElementById("btnScreenshot"),
   bannerAlert: document.getElementById("bannerAlert"),
   bannerText: document.getElementById("bannerText"),
@@ -54,15 +50,7 @@ const el = {
   drawerSettings: document.getElementById("drawerSettings"),
   capabilitiesList: document.getElementById("capabilitiesList"),
   historyList: document.getElementById("historyList"),
-  editionBadge: document.getElementById("editionBadge"),
   localGroqKeyWrap: document.getElementById("localGroqKeyWrap"),
-  onboardProgress: document.getElementById("onboardProgress"),
-  obStepAuth: document.getElementById("obStepAuth"),
-  obStepLens: document.getElementById("obStepLens"),
-  obStepMail: document.getElementById("obStepMail"),
-  obDotAuth: document.getElementById("obDotAuth"),
-  obDotLens: document.getElementById("obDotLens"),
-  obDotMail: document.getElementById("obDotMail"),
   lnkProductHome: document.getElementById("lnkProductHome"),
   lnkPrivacyPolicy: document.getElementById("lnkPrivacyPolicy"),
   lnkTermsService: document.getElementById("lnkTermsService"),
@@ -256,9 +244,6 @@ async function refreshBackendStatus() {
     el.localPairControls?.classList.toggle("hidden", state.authMode === "bearer_user_session");
     el.prodAuthControls?.classList.toggle("hidden", state.authMode !== "bearer_user_session");
     el.localGroqKeyWrap?.classList.toggle("hidden", state.authMode === "bearer_user_session");
-    if (el.editionBadge) {
-      el.editionBadge.textContent = healthData.env === "production" ? "CLOUD" : "LOCAL";
-    }
     if (el.lnkProductHome) el.lnkProductHome.href = `${BACKEND_BASE}/`;
     if (el.lnkPrivacyPolicy) el.lnkPrivacyPolicy.href = `${BACKEND_BASE}/privacy`;
     if (el.lnkTermsService) el.lnkTermsService.href = `${BACKEND_BASE}/terms`;
@@ -275,7 +260,6 @@ async function refreshBackendStatus() {
       const extId = chrome?.runtime?.id || "unknown";
       el.btnAuthLogout?.classList.add("hidden");
       el.btnDeleteAccount?.classList.add("hidden");
-      updateOnboardingChecklist(false);
       el.setBackendNote.textContent =
         state.authMode === "bearer_user_session"
           ? `Hosted backend online (${BACKEND_BASE}). Sign in or register below.`
@@ -344,13 +328,11 @@ async function refreshBackendStatus() {
     }
 
     hideBanner();
-    updateOnboardingChecklist(true);
   } catch (err) {
     state.backendOnline = false;
     el.statusBackend.textContent = "● Offline";
     el.statusBackend.className = "pill pill-err";
     el.setBackendNote.textContent = `Offline: ${err.message}`;
-    updateOnboardingChecklist(false);
     const offlineMsg =
       state.authMode === "bearer_user_session"
         ? `MILO service (${BACKEND_BASE}) is waking up or unreachable. Retry in a few seconds.`
@@ -363,48 +345,20 @@ async function refreshBackendStatus() {
   }
 }
 
-function updateOnboardingChecklist(isAuthed) {
-  const authReady = Boolean(state.backendOnline && isAuthed);
-  const lensReady = Boolean(state.capturedPage);
-  const mailReady = Boolean(state.config?.gmail?.connected || state.config?.gmail?.demo_mode);
-  const doneCount = [authReady, lensReady, mailReady].filter(Boolean).length;
-
-  el.obDotAuth?.classList.toggle("done", authReady);
-  if (el.obDotAuth) el.obDotAuth.textContent = authReady ? "✓" : "1";
-  el.obDotLens?.classList.toggle("done", lensReady);
-  if (el.obDotLens) el.obDotLens.textContent = lensReady ? "✓" : "2";
-  el.obDotMail?.classList.toggle("done", mailReady);
-  if (el.obDotMail) el.obDotMail.textContent = mailReady ? "✓" : "3";
-
-  if (el.onboardProgress) {
-    el.onboardProgress.textContent = `${doneCount} / 3 ready`;
-    el.onboardProgress.className = doneCount === 3 ? "pill pill-ok" : "pill pill-muted";
-  }
-}
-
 // Page Lens & Permission Management
 function updateLensUI() {
-  if (state.capturedPage) {
-    el.lensDot.className = "lens-dot active";
-    el.lensTitle.textContent = state.capturedPage.title || "Captured Page";
-    const modeTag = state.capturedPage.usedReadability ? " · Readability" : "";
-    el.lensSubtitle.textContent = `${state.capturedPage.url} (${state.capturedPage.visibleText?.length || 0} chars${modeTag})`;
-    el.btnClearPage.classList.remove("hidden");
-  } else {
-    el.lensDot.className = "lens-dot";
-    el.lensTitle.textContent = "No page captured";
-    el.lensSubtitle.textContent = "Click Capture Page to ground MILO in the active tab";
-    el.btnClearPage.classList.add("hidden");
+  if (el.btnCapturePage) {
+    el.btnCapturePage.classList.toggle("active", Boolean(state.capturedPage));
+    el.btnCapturePage.textContent = state.capturedPage ? "Page ✓" : "+ Page";
   }
-  updateOnboardingChecklist(Boolean(state.config));
   renderAttachmentChips();
 }
 
 function renderAttachmentChips() {
   const chips = [];
-  if (state.capturedPage && el.chkAutoLens.checked) {
+  if (state.capturedPage && (el.chkAutoLens?.checked ?? true)) {
     chips.push({
-      label: `Lens: ${(state.capturedPage.title || "Page").slice(0, 28)}`,
+      label: `Page: ${(state.capturedPage.title || state.capturedPage.url || "Active Tab").slice(0, 30)}`,
       onRemove: () => {
         state.capturedPage = null;
         updateLensUI();
@@ -458,17 +412,11 @@ async function captureActivePage() {
   }
 
   if (resp?.reason === "restricted_page") {
-    el.lensDot.className = "lens-dot warn";
-    el.lensTitle.textContent = "Restricted browser page";
-    el.lensSubtitle.textContent = resp.message;
     showBanner(resp.message, [{ label: "Dismiss", primary: false, onClick: hideBanner }]);
     return false;
   }
 
   if (resp?.reason === "permission_needed") {
-    el.lensDot.className = "lens-dot warn";
-    el.lensTitle.textContent = "Page access needed";
-    el.lensSubtitle.textContent = resp.title || resp.url || "Grant access to read this tab";
     state.pendingOriginPattern = resp.originPattern || null;
     const buttons = [];
     if (resp.originPattern) {
@@ -514,12 +462,8 @@ async function attachScreenshot() {
 chrome.runtime.onMessage.addListener((msg) => {
   if (msg.type === "TAB_CHANGED") {
     if (state.capturedPage) {
-      el.lensDot.className = "lens-dot warn";
-      el.lensTitle.textContent = `Tab updated: ${msg.tab?.title || "Active Tab"}`;
-      el.lensSubtitle.textContent = "Previous capture cleared to prevent stale context — click Capture Page";
       state.capturedPage = null;
-      el.btnClearPage.classList.add("hidden");
-      renderAttachmentChips();
+      updateLensUI();
     }
   }
 });
@@ -825,10 +769,17 @@ function renderActionCard(container, card) {
         renderActionCard(container, { type: "comparison_table", ...compData });
         resEl.textContent = `Collected ${compData.items.length} observed listing(s) from ${card.site_name}.`;
         resEl.classList.remove("hidden");
+        // Pass ONLY compact structured listings to AI (avoid raw DOM bloat / HTTP 413)
         sendMessage(
-          `Compare these observed items from ${card.site_name}` +
-            (card.max_budget ? ` against budget ${card.currency} ${card.max_budget}` : "") +
-            ", highlight best trade-offs, and include clickable source links."
+          `Briefly compare these ${compData.items.length} observed ${card.site_name} products` +
+            (card.max_budget ? ` under ${card.currency} ${card.max_budget}` : "") +
+            " and highlight the top pick, noting Sponsored tags or missing ratings.",
+          {
+            url: page.url || card.url,
+            title: page.title || `${card.site_name} Results`,
+            pageKind: "ecommerce_listing",
+            extractedItems: compData.items.slice(0, 8)
+          }
         );
       } else {
         resEl.textContent = "Opened page, but no structured product cards were extracted automatically. Select items or click Capture Page once results finish rendering.";
@@ -880,14 +831,19 @@ function renderActionCard(container, card) {
             : it.within_budget === false
               ? "<span class='card-badge demo'>Over</span>"
               : "";
+        const spTag = it.sponsored ? " <span class='card-badge demo'>Sponsored</span>" : "";
         return `
         <tr>
-          <td><a href="${escapeHtml(it.url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(it.title.slice(0, 48))}</a></td>
+          <td><a href="${escapeHtml(it.url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(it.title.slice(0, 48))}</a>${spTag}</td>
           <td>${escapeHtml(it.price)} ${budgetTag}</td>
           <td>${escapeHtml(it.rating)}</td>
         </tr>`;
       })
       .join("");
+    const rec = card.recommendation;
+    const recHtml = rec
+      ? `<div class="rec-banner"><strong>Top Observed Pick:</strong> <a href="${escapeHtml(rec.url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(rec.title.slice(0, 56))}</a> — ${escapeHtml(rec.reason)}</div>`
+      : "";
     div.innerHTML = `
       <div class="card-head">
         <span class="card-title">Observed Page Comparison (${card.observed_count || 0})</span>
@@ -897,6 +853,7 @@ function renderActionCard(container, card) {
         <thead><tr><th>Item</th><th>Price</th><th>Rating</th></tr></thead>
         <tbody>${rowsHtml}</tbody>
       </table>
+      ${recHtml}
       <div class="muted">${escapeHtml(card.disclaimer)}</div>
     `;
   } else if (card.type === "consent_required") {
@@ -1110,7 +1067,7 @@ function renderMissionControlCard(parentEl, mc, cardsContainer) {
 }
 
 // Streaming Send Flow
-async function sendMessage(overrideText = null) {
+async function sendMessage(overrideText = null, overridePageContext = undefined) {
   if (state.streaming) return;
   const text = (overrideText !== null ? overrideText : el.chatInput.value).trim();
   if (!text) return;
@@ -1131,11 +1088,17 @@ async function sendMessage(overrideText = null) {
 
   let accumulatedText = "";
   try {
+    const resolvedPage =
+      overridePageContext !== undefined
+        ? overridePageContext
+        : (el.chkAutoLens?.checked ?? true)
+          ? state.capturedPage
+          : null;
     const payload = {
       conversation_id: state.conversationId,
       message: text,
       language_pref: el.langSelect.value,
-      page_context: el.chkAutoLens.checked ? state.capturedPage : null,
+      page_context: resolvedPage,
       attached_document: state.attachedDocument,
       screenshot_attached: state.screenshotAttached,
       screenshot_data_url: state.screenshotDataUrl,
@@ -1377,12 +1340,15 @@ function startNewChat() {
 }
 
 // Event Listeners
-el.btnCapturePage.addEventListener("click", captureActivePage);
-el.btnClearPage.addEventListener("click", () => {
-  state.capturedPage = null;
-  updateLensUI();
+el.btnCapturePage?.addEventListener("click", captureActivePage);
+el.btnScreenshot?.addEventListener("click", attachScreenshot);
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") {
+    el.drawerHistory?.classList.add("hidden");
+    el.drawerCapabilities?.classList.add("hidden");
+    el.drawerSettings?.classList.add("hidden");
+  }
 });
-el.btnScreenshot.addEventListener("click", attachScreenshot);
 el.chkAutoLens.addEventListener("change", renderAttachmentChips);
 
 el.btnSend.addEventListener("click", () => sendMessage());
@@ -1512,15 +1478,6 @@ el.btnNewChat.addEventListener("click", startNewChat);
 el.btnCapabilities?.addEventListener("click", openCapabilitiesDrawer);
 el.btnHistory.addEventListener("click", openHistoryDrawer);
 el.btnSettings.addEventListener("click", () => {
-  el.drawerSettings.classList.remove("hidden");
-  refreshBackendStatus();
-});
-el.obStepAuth?.addEventListener("click", () => {
-  el.drawerSettings.classList.remove("hidden");
-  refreshBackendStatus();
-});
-el.obStepLens?.addEventListener("click", () => captureActivePage());
-el.obStepMail?.addEventListener("click", () => {
   el.drawerSettings.classList.remove("hidden");
   refreshBackendStatus();
 });

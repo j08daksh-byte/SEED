@@ -15,52 +15,27 @@
           <span class="orb-core"></span>
         </div>
         <div class="brand-text">
-          <div class="brand-title">MILO <span id="editionBadge" class="badge-edition">COMPANION</span></div>
+          <div class="brand-title">MILO</div>
           <div class="status-row">
-            <span id="statusBackend" class="pill pill-muted" title="Local Backend Status">● Connecting</span>
+            <span id="statusBackend" class="pill pill-muted" title="Backend Status">● Connecting</span>
             <span id="statusMail" class="pill pill-muted" title="Gmail / Demo Mode">Mail: —</span>
           </div>
         </div>
       </div>
       <div class="header-actions">
-        <button id="btnCapabilities" class="icon-btn" title="Discover Capabilities" aria-label="Discover Capabilities">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>
+        <button id="btnNewChat" class="icon-btn" title="New Chat" aria-label="New Chat">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14M5 12h14"/></svg>
         </button>
         <button id="btnHistory" class="icon-btn" title="Conversation History" aria-label="Conversation History">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l3 2"/></svg>
         </button>
-        <button id="btnNewChat" class="icon-btn" title="New Chat" aria-label="New Chat">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14M5 12h14"/></svg>
-        </button>
-        <button id="btnSettings" class="icon-btn" title="Settings & Connections" aria-label="Settings">
+        <button id="btnSettings" class="icon-btn" title="Settings &amp; Tools" aria-label="Settings">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.77 1.02 1.41 1.11H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
         </button>
       </div>
     </header>
 
-    <!-- Page Lens Context Bar -->
-    <section class="lens-bar" aria-label="Page Lens Controls">
-      <div class="lens-info">
-        <span id="lensDot" class="lens-dot"></span>
-        <div class="lens-meta">
-          <div id="lensTitle" class="lens-title">No page captured</div>
-          <div id="lensSubtitle" class="lens-subtitle">Click Capture Page to ground MILO in the active tab</div>
-        </div>
-      </div>
-      <div class="lens-actions">
-        <button id="btnCapturePage" class="btn-chip btn-chip-teal" title="Capture current tab text & context">
-          Capture Page
-        </button>
-        <button id="btnClearPage" class="btn-chip btn-chip-ghost hidden" title="Detach page context">
-          Detach
-        </button>
-        <button id="btnScreenshot" class="btn-chip btn-chip-ghost" title="Attach tab screenshot (requires vision model or discloses text-only)">
-          Shot
-        </button>
-      </div>
-    </section>
-
-    <!-- Dynamic Permission / Offline Banner -->
+    <!-- Dynamic Auth / Permission / Offline Banner -->
     <div id="bannerAlert" class="banner-alert hidden">
       <div id="bannerText" class="banner-text"></div>
       <div id="bannerActions" class="banner-actions"></div>
@@ -69,51 +44,26 @@
     <!-- Main Chat Feed -->
     <main id="chatFeed" class="chat-feed">
       <div id="emptyState" class="empty-state">
-        <div class="hero-badge">AI BROWSER COMPANION</div>
-        <h1>Ask in English, हिंदी, or Hinglish.</h1>
+        <h1>How can I help?</h1>
         <p class="hero-sub">
-          MILO connects your live browser context, official Gmail tools, and bounded web search — grounded in evidence and confirmed before action.
+          Grounded answers across your active browser tab, Gmail, documents, and web search in English, Hindi, or Hinglish.
         </p>
-        <div id="onboardingCard" class="onboard-card">
-          <div class="onboard-head">
-            <span class="onboard-title">Quick Setup</span>
-            <span id="onboardProgress" class="pill pill-muted">0 / 3 ready</span>
-          </div>
-          <div class="onboard-steps">
-            <button id="obStepAuth" class="ob-step" type="button">
-              <span class="ob-dot" id="obDotAuth">1</span>
-              <span>Connect account / backend</span>
-            </button>
-            <button id="obStepLens" class="ob-step" type="button">
-              <span class="ob-dot" id="obDotLens">2</span>
-              <span>Try Page Lens capture on any tab</span>
-            </button>
-            <button id="obStepMail" class="ob-step" type="button">
-              <span class="ob-dot" id="obDotMail">3</span>
-              <span>Link Gmail OAuth or keep Demo Sandbox</span>
-            </button>
-          </div>
-        </div>
-        <button class="quick-card quick-hero" data-prompt="Autonomous Career Goal: check my saved notes/memory and this captured page + resume, add prioritized P0 prep tasks to today's schedule, schedule a mock interview invite for tomorrow 11am (.ics), generate a downloadable PDF prep brief, and draft a tailored application email for my confirmation." data-capture="true">
-          <span class="qc-tag">★ AGE OF AUTONOMY FLAGSHIP</span>
-          <span class="qc-text">Research Page &amp; Resume → Tasks → Calendar → PDF → Confirmed Email</span>
-        </button>
         <div class="quick-grid">
-          <button class="quick-card" data-prompt="Check my important emails, deadlines, and action items.">
-            <span class="qc-tag">MILO MAIL</span>
-            <span class="qc-text">Important emails & deadlines</span>
+          <button class="quick-card" data-prompt="Check my important emails, deadlines, and draft replies for my confirmation.">
+            <span class="qc-tag">INBOX</span>
+            <span class="qc-text">Important emails &amp; reply drafts</span>
           </button>
-          <button class="quick-card" data-prompt="Explain this page or job role, list required skills, and suggest interview prep." data-capture="true">
-            <span class="qc-tag">MILO LENS</span>
-            <span class="qc-text">Analyze active page / job role</span>
+          <button class="quick-card" data-prompt="Summarize what this page contains and suggest the most useful next action." data-capture="true">
+            <span class="qc-tag">THIS PAGE</span>
+            <span class="qc-text">Understand active tab</span>
           </button>
           <button class="quick-card" data-prompt="Amazon par ₹1500 ke andar best power bank find karo.">
-            <span class="qc-tag">NAVIGATOR</span>
-            <span class="qc-text">₹1500 ke andar power bank (Hinglish)</span>
+            <span class="qc-tag">SHOPPING</span>
+            <span class="qc-text">₹1500 power bank on Amazon</span>
           </button>
-          <button class="quick-card" data-prompt="Read this job page, extract key skills, build a 7-day prep plan, and draft a tailored application email." data-capture="true">
-            <span class="qc-tag">WORKFLOW</span>
-            <span class="qc-text">Job → Skills → Prep → Email Draft</span>
+          <button class="quick-card" data-prompt="Build my prioritized P0-P3 daily plan from saved tasks and schedule.">
+            <span class="qc-tag">PLANNER</span>
+            <span class="qc-text">Prioritized daily plan</span>
           </button>
         </div>
       </div>
@@ -134,16 +84,16 @@
         ></textarea>
         <div class="composer-bottom">
           <div class="composer-left">
+            <button id="btnCapturePage" class="btn-chip btn-chip-teal" type="button" title="Capture current tab context">
+              + Page
+            </button>
             <select id="langSelect" class="mini-select" title="Response Language">
-              <option value="auto">Lang: Auto</option>
-              <option value="en">English</option>
+              <option value="auto">Auto</option>
+              <option value="en">EN</option>
               <option value="hinglish">Hinglish</option>
               <option value="hi">हिंदी</option>
             </select>
-            <label class="lens-toggle" title="Auto-include captured page context with messages">
-              <input type="checkbox" id="chkAutoLens" checked />
-              <span>Use Lens</span>
-            </label>
+            <input type="checkbox" id="chkAutoLens" checked class="hidden" aria-hidden="true" />
           </div>
           <div style="display:flex;align-items:center;gap:6px;">
             <input id="inpFileAttach" type="file" class="hidden" accept=".pdf,.csv,.txt,.md,.json,.py,.js,.png,.jpg,.jpeg,.webp" />
@@ -247,7 +197,16 @@
         </div>
 
         <div class="setting-card">
-          <h3>Privacy, Terms & Data Control</h3>
+          <h3>Tools &amp; Diagnostics</h3>
+          <p class="muted">Inspect available capabilities, safety tiers, or capture an optional tab screenshot.</p>
+          <div class="row-gap" style="flex-wrap:wrap;">
+            <button id="btnCapabilities" class="btn-ghost-sm" type="button">Explore Capabilities</button>
+            <button id="btnScreenshot" class="btn-ghost-sm" type="button">Attach Tab Screenshot</button>
+          </div>
+        </div>
+
+        <div class="setting-card">
+          <h3>Privacy, Terms &amp; Data Control</h3>
           <p class="muted">
             MILO only reads the active tab when you click Capture Page or toggle Use Lens. OAuth tokens are encrypted per user; actions require your explicit confirmation.
           </p>

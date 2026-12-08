@@ -15,6 +15,16 @@ from backend.services.navigator_service import build_grounded_comparison, parse_
 from backend.services.prompt_guard import sanitize_page_context, validate_tool_call_policy
 
 
+@pytest.fixture(autouse=True)
+def _isolate_live_oauth_files(tmp_path_factory, monkeypatch):
+    """Prevent pytest from colliding with or modifying the founder's live OAuth tokens."""
+    iso_dir = tmp_path_factory.mktemp("milo_test_oauth")
+    monkeypatch.setattr(settings, "data_dir", iso_dir)
+    monkeypatch.setattr(settings, "gmail_token_path", iso_dir / "gmail_token.json")
+    monkeypatch.setattr(settings, "gmail_credentials_path", iso_dir / "credentials.json")
+    yield
+
+
 @pytest.fixture()
 def client():
     return TestClient(app)
@@ -1204,6 +1214,77 @@ def test_autonomous_goal_telemetry_and_network_recovery(client, auth_headers):
     err_json = json.loads(err_blk.split("data:", 1)[1].strip())
     assert err_json["recoverable"] is True
     assert err_json["fallback_model"] == "qwen/qwen3.8-27b"
+
+
+def test_413_compaction_navigator_site_clean_and_local_gmail_privacy(monkeypatch):
+    from backend.ai.groq_provider import (
+        MODEL_INPUT_TOKEN_BUDGET,
+        _compact_messages_to_budget,
+        _estimate_payload_tokens,
+        _sanitize_provider_error,
+    )
+    from backend.services.gmail_service import GmailService
+    from backend.services.navigator_service import build_grounded_comparison, parse_navigation_intent
+    from backend.services.orchestrator import ChatOrchestrator, _select_tools_for_turn
+
+    # 1. Clean merchant search query (never leak site:amazon.in into Amazon search box)
+    parsed = parse_navigation_intent("site:amazon.in power bank under 1500")
+    assert parsed.site_domain == "amazon.in"
+    assert "site:" not in parsed.query.lower()
+    assert "power bank" in parsed.query.lower()
+    assert parsed.max_budget == 1500
+
+    # 2. Grounded product comparison tracks sponsored tags & builds deterministic recommendation
+    comp = build_grounded_comparison(
+        [
+            {"title": "BrandA Sponsored", "price": "₹999", "rating": "4.5 out of 5 stars", "sponsored": True, "url": "https://www.amazon.in/dp/A"},
+            {"title": "BrandB Organic", "price": "₹1,199", "rating": "4.3 out of 5 stars", "sponsored": False, "url": "https://www.amazon.in/dp/B"},
+        ],
+        max_budget=1500,
+        source_url="https://www.amazon.in/s?k=power+bank",
+    )
+    assert comp["observed_count"] == 2
+    assert comp["items"][0]["sponsored"] is True
+    assert comp["recommendation"]["title"] == "BrandB Organic"
+
+    # 3. Token budgeting keeps oversized 8k+ payloads well below gpt-oss-20b limit + sanitizes raw org errors
+    budget_20b, _ = MODEL_INPUT_TOKEN_BUDGET["openai/gpt-oss-20b"]
+    huge_msgs = [
+        {"role": "system", "content": "You are MILO."},
+        {"role": "user", "content": "old context " * 1200},
+        {"role": "assistant", "content": "old answer " * 1200},
+        {"role": "user", "content": "latest page " * 1500},
+    ]
+    tools = _select_tools_for_turn("Summarize this Barclays LinkedIn company page.", {"url": "https://linkedin.com/company/barclays"})
+    assert all(not t["function"]["name"].startswith("gmail_") for t in tools)
+    assert _estimate_payload_tokens(huge_msgs, tools) > 8000
+    compacted = _compact_messages_to_budget(huge_msgs, tools, budget_20b)
+    assert _estimate_payload_tokens(compacted, tools) <= budget_20b
+
+    san_err = _sanitize_provider_error("Error code: 429 - {'error': {'org': 'org_01kfft32m2en6'}} https://console.groq.com/settings/billing")
+    assert "org_01" not in san_err and "console.groq.com" not in san_err
+
+    # 4. Privacy-preserving local Gmail execution when consent is active but external compliance is false
+    class _LocalMailSvc(GmailService):
+        def get_status(self, user_id: str = "local_default"):
+            return {"oauth_configured": True, "connected": True, "token_error": False, "mode": "live", "email": "test@gmail.com", "demo_mode": False, "mailbox_ai_consent": True, "scopes": ["gmail.modify"], "setup_required": None}
+
+        def search_messages(self, query: str = "in:inbox", max_results: int = 8, user_id: str = "local_default"):
+            return {"query": query, "is_demo": False, "results": [{"threadId": "t1", "subject": "Confidential Offer", "from": "hr@corp.test", "snippet": "Private salary details", "unread": True}]}
+
+    monkeypatch.setenv("MILO_PROVIDER_NO_TRAINING_CONFIRMED", "false")
+    orch = ChatOrchestrator(settings, db, _LocalMailSvc(settings, db) and __import__("backend.ai.registry", fromlist=["get_ai_provider"]).get_ai_provider(settings), _LocalMailSvc(settings, db))
+    from backend.ai.base import ToolCall
+    out, cards, _ = orch._execute_tool(
+        tc=ToolCall(id="m1", name="gmail_search", arguments_json='{"query":"in:inbox"}'),
+        conv_id="c1",
+        page_context=None,
+        gmail_status=_LocalMailSvc(settings, db).get_status(),
+    )
+    assert out["ok"] is True and out["local_privacy_mode"] is True
+    assert "Confidential Offer" not in str(out)
+    assert cards and cards[0]["type"] == "email_list" and cards[0]["items"][0]["subject"] == "Confidential Offer"
+
 
 
 

@@ -132,12 +132,17 @@ function domExtractPageContext() {
       const ratingEl = card.querySelector(".a-icon-alt")?.innerText?.trim() || "";
       const linkEl = card.querySelector("h2 a, a.a-link-normal[href*='/dp/']");
       const itemTitle = titleEl?.innerText?.trim();
+      const isSponsored = Boolean(
+        card.querySelector(".puis-sponsored-label-text, [data-component-type='sp-sponsored-result']") ||
+        /\bsponsored\b/i.test((card.innerText || "").slice(0, 120))
+      );
       if (itemTitle) {
         const formattedPrice = priceWhole ? `${priceSymbol}${priceWhole}${priceFrac ? "." + priceFrac : ""}` : "";
         extractedItems.push({
           title: itemTitle,
           price: formattedPrice,
           rating: ratingEl,
+          sponsored: isSponsored,
           url: linkEl ? linkEl.href : url
         });
       }
