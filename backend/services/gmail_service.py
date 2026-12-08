@@ -81,8 +81,10 @@ class GmailService:
 
     def get_status(self) -> dict[str, Any]:
         oauth_configured = self.settings.has_gmail_oauth_client()
+        token_exists = self.settings.gmail_token_path.exists()
         creds = self._load_credentials()
         connected_email: Optional[str] = None
+        token_error = False
         if creds:
             try:
                 service = build("gmail", "v1", credentials=creds, cache_discovery=False)
@@ -90,19 +92,31 @@ class GmailService:
                 connected_email = profile.get("emailAddress")
             except Exception:
                 connected_email = None
+                token_error = True
+        elif token_exists:
+            token_error = True
 
-        demo_active = (not connected_email) and self.is_demo_enabled()
+        # Fail closed: never silently drop to demo mode when a broken/expired live token exists on disk
+        demo_active = (not connected_email) and (not token_error) and self.is_demo_enabled()
+        mode = "live" if connected_email else ("token_error" if token_error else ("demo" if demo_active else "disconnected"))
         return {
             "oauth_configured": oauth_configured,
             "connected": bool(connected_email),
-            "mode": "live" if connected_email else ("demo" if demo_active else "disconnected"),
+            "token_error": token_error,
+            "mode": mode,
             "email": connected_email or (DEMO_PROFILE_EMAIL if demo_active else None),
             "demo_mode": demo_active,
-            "mailbox_ai_consent": self.has_mailbox_ai_consent(connected_email),
+            "mailbox_ai_consent": self.has_mailbox_ai_consent(connected_email) if connected_email else False,
             "scopes": GMAIL_SCOPES,
-            "setup_required": None
-            if oauth_configured
-            else "Add Google OAuth credentials (GOOGLE_CLIENT_ID & GOOGLE_CLIENT_SECRET in .env or backend/data/credentials.json). See docs/GOOGLE_CLOUD_SETUP.md.",
+            "setup_required": (
+                "Stored Gmail OAuth token expired or was revoked. Disconnect or reconnect Gmail in Settings."
+                if token_error
+                else (
+                    None
+                    if oauth_configured
+                    else "Add Google OAuth credentials (GOOGLE_CLIENT_ID & GOOGLE_CLIENT_SECRET in .env or backend/data/credentials.json). See docs/GOOGLE_CLOUD_SETUP.md."
+                )
+            ),
         }
 
     def start_oauth(self) -> dict[str, Any]:
@@ -175,10 +189,14 @@ class GmailService:
         return build("gmail", "v1", credentials=creds, cache_discovery=False)
 
     def _require_live_or_demo(self) -> tuple[Any, bool]:
-        """Return (gmail_api_service, is_demo)."""
+        """Return (gmail_api_service, is_demo). Fails closed on broken live tokens."""
         live = self._get_live_service()
         if live is not None:
             return live, False
+        if self.settings.gmail_token_path.exists():
+            raise GmailAuthError(
+                "Stored Gmail OAuth session expired or failed verification. Please disconnect or reconnect Gmail in Settings."
+            )
         if self.is_demo_enabled():
             return None, True
         raise GmailAuthError(

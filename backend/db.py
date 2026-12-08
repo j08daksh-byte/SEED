@@ -58,6 +58,7 @@ class Database:
                     tool_calls_json TEXT,
                     cards_json TEXT,
                     sources_json TEXT,
+                    context_meta_json TEXT,
                     created_at TEXT NOT NULL,
                     FOREIGN KEY (conversation_id) REFERENCES conversations(id) ON DELETE CASCADE
                 );
@@ -137,6 +138,12 @@ class Database:
             }
             if "expires_at" not in cols:
                 conn.execute("ALTER TABLE pending_actions ADD COLUMN expires_at TEXT")
+            msg_cols = {
+                row["name"]
+                for row in conn.execute("PRAGMA table_info(messages)").fetchall()
+            }
+            if "context_meta_json" not in msg_cols:
+                conn.execute("ALTER TABLE messages ADD COLUMN context_meta_json TEXT")
 
     # --- Settings ---
     def get_setting(self, key: str, default: Optional[str] = None) -> Optional[str]:
@@ -235,14 +242,15 @@ class Database:
         tool_calls: Optional[list[dict[str, Any]]] = None,
         cards: Optional[list[dict[str, Any]]] = None,
         sources: Optional[list[dict[str, Any]]] = None,
+        context_meta: Optional[dict[str, Any]] = None,
     ) -> dict[str, Any]:
         msg_id = str(uuid.uuid4())
         now = _utc_now()
         with self.connect() as conn:
             conn.execute(
                 """
-                INSERT INTO messages (id, conversation_id, role, content, tool_calls_json, cards_json, sources_json, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO messages (id, conversation_id, role, content, tool_calls_json, cards_json, sources_json, context_meta_json, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     msg_id,
@@ -252,6 +260,7 @@ class Database:
                     json.dumps(tool_calls) if tool_calls else None,
                     json.dumps(cards) if cards else None,
                     json.dumps(sources) if sources else None,
+                    json.dumps(context_meta) if context_meta else None,
                     now,
                 ),
             )
@@ -267,6 +276,7 @@ class Database:
             "tool_calls": tool_calls or [],
             "cards": cards or [],
             "sources": sources or [],
+            "context_meta": context_meta or {},
             "created_at": now,
         }
 
@@ -274,7 +284,7 @@ class Database:
         with self.connect() as conn:
             rows = conn.execute(
                 """
-                SELECT id, conversation_id, role, content, tool_calls_json, cards_json, sources_json, created_at
+                SELECT id, conversation_id, role, content, tool_calls_json, cards_json, sources_json, context_meta_json, created_at
                 FROM messages
                 WHERE conversation_id = ?
                 ORDER BY created_at ASC
@@ -284,6 +294,7 @@ class Database:
             ).fetchall()
             out = []
             for r in rows:
+                meta_raw = r["context_meta_json"] if "context_meta_json" in r.keys() else None
                 out.append(
                     {
                         "id": r["id"],
@@ -293,6 +304,7 @@ class Database:
                         "tool_calls": json.loads(r["tool_calls_json"]) if r["tool_calls_json"] else [],
                         "cards": json.loads(r["cards_json"]) if r["cards_json"] else [],
                         "sources": json.loads(r["sources_json"]) if r["sources_json"] else [],
+                        "context_meta": json.loads(meta_raw) if meta_raw else {},
                         "created_at": r["created_at"],
                     }
                 )
@@ -458,6 +470,82 @@ class Database:
             "max_rpd": max_rpd,
             "max_tpd": max_tpd,
         }
+
+    def reserve_quota_slot(
+        self,
+        provider: str,
+        model: str,
+        estimated_tokens: int,
+        *,
+        max_rpm: int = 24,
+        max_rpd: int = 800,
+        max_tpd: int = 160000,
+    ) -> tuple[bool, dict[str, int]]:
+        """Atomically check and reserve a quota slot BEFORE an actual provider HTTP request."""
+        now_dt = datetime.now(timezone.utc)
+        day_key = now_dt.strftime("%Y-%m-%d")
+        min_key = now_dt.strftime("%Y-%m-%dT%H:%M")
+        now = now_dt.isoformat()
+        est_tok = max(1, int(estimated_tokens))
+
+        conn = sqlite3.connect(self.db_path, timeout=10.0, isolation_level=None, check_same_thread=False)
+        conn.row_factory = sqlite3.Row
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            day_row = conn.execute(
+                """
+                SELECT COALESCE(SUM(requests), 0) AS reqs, COALESCE(SUM(estimated_tokens), 0) AS toks
+                FROM quota_usage WHERE provider = ? AND window_day = ?
+                """,
+                (provider, day_key),
+            ).fetchone()
+            min_row = conn.execute(
+                """
+                SELECT COALESCE(SUM(requests), 0) AS reqs
+                FROM quota_usage WHERE provider = ? AND window_minute = ?
+                """,
+                (provider, min_key),
+            ).fetchone()
+            day_reqs = int(day_row["reqs"]) if day_row else 0
+            day_toks = int(day_row["toks"]) if day_row else 0
+            min_reqs = int(min_row["reqs"]) if min_row else 0
+            info = {
+                "minute_requests": min_reqs,
+                "day_requests": day_reqs,
+                "day_tokens": day_toks,
+                "max_rpm": max_rpm,
+                "max_rpd": max_rpd,
+                "max_tpd": max_tpd,
+            }
+            if min_reqs >= max_rpm or day_reqs >= max_rpd or (day_toks + est_tok) > max_tpd:
+                conn.execute("ROLLBACK")
+                return False, info
+
+            conn.execute(
+                """
+                INSERT INTO quota_usage (provider, model, window_day, window_minute, requests, estimated_tokens, updated_at)
+                VALUES (?, ?, ?, ?, 1, ?, ?)
+                ON CONFLICT(provider, window_day, window_minute) DO UPDATE SET
+                    model = excluded.model,
+                    requests = quota_usage.requests + 1,
+                    estimated_tokens = quota_usage.estimated_tokens + excluded.estimated_tokens,
+                    updated_at = excluded.updated_at
+                """,
+                (provider, model, day_key, min_key, est_tok, now),
+            )
+            conn.execute("COMMIT")
+            info["minute_requests"] = min_reqs + 1
+            info["day_requests"] = day_reqs + 1
+            info["day_tokens"] = day_toks + est_tok
+            return True, info
+        except Exception:
+            try:
+                conn.execute("ROLLBACK")
+            except Exception:
+                pass
+            raise
+        finally:
+            conn.close()
 
     def record_quota_usage(self, provider: str, model: str, estimated_tokens: int) -> None:
         now_dt = datetime.now(timezone.utc)

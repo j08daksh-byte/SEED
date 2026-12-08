@@ -12,6 +12,7 @@ from urllib.parse import urlparse
 import httpx
 
 from backend.ai.base import AIProvider, ToolCall
+from backend.ai.registry import verify_free_tier_eligibility
 from backend.config import Settings
 from backend.db import Database
 from backend.services.calendar_service import prepare_calendar_event
@@ -595,19 +596,34 @@ class ChatOrchestrator:
             has_screenshot=screenshot_attached,
         )
 
-        # Build message history (last 14 messages), scrubbing prior mailbox turns if live consent is off
+        # Build message history (last 14 messages), isolating private Gmail context across
+        # account changes, disconnects, consent revocation, or AI provider changes.
         history = self.db.get_messages(conv_id, limit=14)
         llm_messages: list[dict[str, Any]] = [{"role": "system", "content": system_prompt}]
-        live_connected = bool(gmail_status.get("connected"))
-        allow_mail_history = bool(gmail_status.get("mailbox_ai_consent")) or (not live_connected)
+        current_mode = gmail_status.get("mode", "disconnected")
+        current_email = gmail_status.get("email")
+        current_provider = caps.provider_name
+        live_consent_ok = bool(gmail_status.get("mailbox_ai_consent")) if current_mode == "live" else (current_mode == "demo")
+
         for item in history[:-1]:
             if item["role"] in ("user", "assistant") and item["content"]:
-                used_mail_in_msg = any(
+                meta = item.get("context_meta") or {}
+                used_mail_in_msg = bool(meta.get("has_mail_data")) or any(
                     str(tc.get("name", "")).startswith("gmail_")
                     for tc in (item.get("tool_calls") or [])
                 )
-                if used_mail_in_msg and not allow_mail_history:
-                    continue
+                if used_mail_in_msg:
+                    meta_mode = meta.get("mode")
+                    meta_email = meta.get("account_email")
+                    meta_provider = meta.get("provider")
+                    same_scope = (
+                        live_consent_ok
+                        and meta_mode == current_mode
+                        and meta_email == current_email
+                        and (not meta_provider or meta_provider == current_provider)
+                    )
+                    if not same_scope:
+                        continue
                 llm_messages.append({"role": item["role"], "content": sanitize_text(item["content"])[:4000]})
 
         current_user_content = user_message
@@ -657,22 +673,19 @@ class ChatOrchestrator:
         compactor = ContextCompactor()
         has_email_context = False
 
-        max_rounds = 5
-        for round_idx in range(max_rounds):
-            within_quota, quota_info = self.db.check_quota_budget(self.ai.capabilities().provider_name)
-            if not within_quota:
-                yield _sse(
-                    "error",
-                    {
-                        "code": "quota_budget_reached",
-                        "message": (
-                            f"Zero-spend safety ceiling reached ({quota_info['minute_requests']}/{quota_info['max_rpm']} RPM, "
-                            f"{quota_info['day_requests']}/{quota_info['max_rpd']} RPD). Wait a moment before retrying."
-                        ),
-                    },
-                )
+        # Verify actual zero-spend free-tier eligibility unless using an explicit test mock provider
+        if caps.provider_name != "scripted-mock":
+            elig_ok, elig_reason = verify_free_tier_eligibility(caps.provider_name, model_used)
+            if not elig_ok:
+                yield _sse("error", {"code": "ineligible_model", "message": elig_reason})
                 return
 
+        def _reserve_quota(prov: str, mdl: str) -> tuple[bool, dict[str, int]]:
+            est = compactor.estimate_tokens(" ".join(str(m.get("content") or "") for m in llm_messages)) + 300
+            return self.db.reserve_quota_slot(prov, mdl, est)
+
+        max_rounds = 5
+        for round_idx in range(max_rounds):
             yield _sse(
                 "status",
                 {
@@ -690,6 +703,7 @@ class ChatOrchestrator:
                 messages=llm_messages,
                 tools=TOOLS_SCHEMA,
                 model=model_used,
+                quota_reserve_fn=_reserve_quota,
             ):
                 if ev.kind == "delta":
                     round_text += ev.text
@@ -702,11 +716,6 @@ class ChatOrchestrator:
                     had_error = True
                     yield _sse("error", {"code": ev.error_code, "message": ev.error_message})
                     break
-
-            est_tokens = compactor.estimate_tokens(
-                " ".join(str(m.get("content") or "") for m in llm_messages) + round_text
-            )
-            self.db.record_quota_usage(self.ai.capabilities().provider_name, model_used, est_tokens)
 
             if had_error:
                 return
@@ -811,6 +820,7 @@ class ChatOrchestrator:
             user_message=user_message,
         )
 
+        used_mail_scope = has_email_context or any(t.startswith("gmail_") for t in used_tools)
         self.db.add_message(
             conv_id,
             "assistant",
@@ -818,6 +828,12 @@ class ChatOrchestrator:
             tool_calls=[{"name": t} for t in used_tools],
             cards=collected_cards,
             sources=collected_sources,
+            context_meta={
+                "has_mail_data": used_mail_scope,
+                "mode": current_mode,
+                "account_email": current_email,
+                "provider": current_provider,
+            },
         )
 
         yield _sse("suggestions", {"items": followups})

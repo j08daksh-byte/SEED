@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from typing import Any, AsyncIterator, Optional
+from typing import Any, AsyncIterator, Callable, Optional
 
 import httpx
 
@@ -74,10 +74,26 @@ class OpenAICompatibleProvider(AIProvider):
         model: Optional[str] = None,
         temperature: float = 0.35,
         max_tokens: int = 1800,
+        quota_reserve_fn: Optional[Callable[[str, str], tuple[bool, dict[str, int]]]] = None,
     ) -> AsyncIterator[AIStreamEvent]:
         chosen_model = (model or self.default_model).strip()
         if self.require_free_suffix and not chosen_model.endswith(":free"):
-            chosen_model = self.default_model
+            yield AIStreamEvent(
+                kind="error",
+                error_code="ineligible_model",
+                error_message=f"Model '{chosen_model}' is not an explicit ':free' model for {self.provider_name}.",
+            )
+            return
+
+        if quota_reserve_fn is not None:
+            allowed, qinfo = quota_reserve_fn(self.provider_name, chosen_model)
+            if not allowed:
+                yield AIStreamEvent(
+                    kind="error",
+                    error_code="quota_budget_reached",
+                    error_message=f"Quota budget reached ({qinfo.get('minute_requests')}/{qinfo.get('max_rpm')} RPM).",
+                )
+                return
 
         payload: dict[str, Any] = {
             "model": chosen_model,

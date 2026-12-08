@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any, AsyncIterator, Optional
+from typing import Any, AsyncIterator, Callable, Optional
 
 import groq
 from groq import AsyncGroq
@@ -87,6 +87,7 @@ class GroqProvider(AIProvider):
         model: Optional[str] = None,
         temperature: float = 0.35,
         max_tokens: int = 1800,
+        quota_reserve_fn: Optional[Callable[[str, str], tuple[bool, dict[str, int]]]] = None,
     ) -> AsyncIterator[AIStreamEvent]:
         if not self.settings.has_groq_key():
             yield AIStreamEvent(
@@ -98,7 +99,12 @@ class GroqProvider(AIProvider):
 
         requested = (model or self.settings.default_model).strip()
         if requested in ENTERPRISE_ONLY_MODELS or requested not in ALLOWED_FREE_MODELS:
-            requested = self.settings.default_model
+            yield AIStreamEvent(
+                kind="error",
+                error_code="ineligible_model",
+                error_message=f"Model '{requested}' is not in Groq's verified free-tier allowlist {ALLOWED_FREE_MODELS}.",
+            )
+            return
         candidate_models = [requested]
         if (
             self.settings.fallback_model
@@ -109,6 +115,19 @@ class GroqProvider(AIProvider):
 
         last_error: Optional[AIStreamEvent] = None
         for idx, active_model in enumerate(candidate_models):
+            if quota_reserve_fn is not None:
+                allowed, qinfo = quota_reserve_fn("groq", active_model)
+                if not allowed:
+                    yield AIStreamEvent(
+                        kind="error",
+                        error_code="quota_budget_reached",
+                        error_message=(
+                            f"Zero-spend safety ceiling reached before request ({qinfo.get('minute_requests')}/{qinfo.get('max_rpm')} RPM, "
+                            f"{qinfo.get('day_requests')}/{qinfo.get('max_rpd')} RPD)."
+                        ),
+                    )
+                    return
+
             emitted_any = False
             async for event in self._stream_once(
                 messages=messages,

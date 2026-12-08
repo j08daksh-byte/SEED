@@ -1,38 +1,30 @@
-# MILO Hackathon Edition — Live Demo Script (3 Minutes)
+# MILO Hackathon Edition — Judging Demo Script (Dec 10, 2026)
 
-## Pre-Demo Checklist
-1. Launch backend with `start_milo.bat` (confirm `http://127.0.0.1:8788/health` returns `ok`).
-2. Load unpacked extension from `extension/` in `chrome://extensions`.
-3. Open MILO Side Panel from the Chrome toolbar icon.
-4. Verify status pills show `● Online` and either `Mail: <test-email>` or `Mail: DEMO DATA`.
+## Pre-Flight (30 Seconds Before Demo)
+1. Double-click **`start_milo.bat`** (or **`recover_milo.bat`** if port 8788 had a stale process) and note the printed **Local Pairing Token**.
+2. Open Microsoft Edge (`edge://extensions` → **Developer mode** → **Load unpacked** → `extension/`) or Chrome (`chrome://extensions`).
+3. Click the **MILO** toolbar icon, open **Settings (⚙)**, paste the **Local Pairing Token** once, and confirm `● Online` + `Mail: <test-email>` or `Mail: DEMO DATA`.
 
 ---
 
-## Scene 1 — Multilingual Conversational Intelligence & MILO Mail (45s)
-- **Prompt (Hinglish/English)**: `"Mere important emails check karo aur deadlines aur action items nikaalo."`
-- **What judges see**:
-  - Real-time SSE streaming + structured tool call badge (`gmail_search` → `gmail_read_thread`).
-  - Inline Mailbox Results card (clearly badged `LIVE GMAIL` or `DEMO DATA`).
-  - Clean extraction of interview slot deadline and hackathon checklist.
-- **Click**: **"Draft Reply"** on the interview thread → Editable confirmation card opens. Edit a line and click **Confirm & Send** → Verified receipt + duplicate-send lock.
+## 3-Minute Live Judging Flow
 
-## Scene 2 — MILO Lens + Combined Multi-Step Workflow (60s)
-- Open a LinkedIn job listing (or any software engineering job description page).
-- Click **Capture Page** in the MILO Lens bar.
-- **Prompt**: `"Explain this role, identify required skills, build an interview prep plan, and draft an application email."`
-- **What judges see**:
-  - Strict separation between **Observed on Page** (grounded facts + clickable URL source) and **MILO Analysis & Next Steps**.
-  - Tailored interview prep roadmap + inline editable **Email Confirmation Card** ready to save as Gmail draft or send after explicit approval.
+### 1. Hinglish & Zero-Token Intelligence + MILO Mail (45s)
+- **Say / Type**: `"Namaste MILO kaise ho?"` → Instant `deterministic-local` reply (0 tokens).
+- **Then**: `"Mere inbox mein important emails aur deadlines check karo"` (with live test Gmail or clearly labeled `DEMO DATA`).
+- **Point out**: Inline Mailbox Results card → click **Draft Reply** → Editable Confirmation Card (`Confirm & Send` / `Save Draft` / `Cancel`) with SHA-256 execution receipt & duplicate-send prevention.
 
-## Scene 3 — MILO Navigator in Hinglish (45s)
+### 2. MILO Lens + Resume/Job Match + PDF Report + Email Draft (60s)
+- Open a permitted job listing page, attach a sample Resume PDF via **📎**, and click **Capture Page**.
+- **Prompt**: `"Compare my attached resume with this job role, build an interview prep PDF, and prepare an application email."`
+- **Point out**:
+  - Strict **Observed on Page** vs **MILO Analysis & Next Steps** grounding + `Readability.js` & `<UNTRUSTED_PAGE_CONTEXT>` injection protection.
+  - Inline **Document Ready** card (click **Download PDF**) + inline **Editable Email Confirmation Card** (nothing sent without approval!).
+
+### 3. MILO Navigator Bounded Shopping Research + Daily Plan (55s)
 - **Prompt**: `"Amazon par ₹1500 ke andar best power bank find karo."`
-- **What judges see**:
-  - MILO parses site (`Amazon India`), query (`power bank`), and budget (`INR 1500`) without inventing fake prices.
-  - Inline Navigator card opens `https://www.amazon.in/s?k=power+bank&rh=p_36%3A-150000` in Chrome.
-  - Click **Capture & Compare Results** once loaded → MILO builds a grounded DOM comparison table strictly from visible listings.
+- **Point out**: Parsed site (`Amazon India`), budget (`INR 1500`), click **Open & Research** (or **Capture Active Tab & Compare** once loaded) → `GROUNDED DOM` table with `In Budget` / `Over` badges and clickable product links (never bypassing CAPTCHAs or inventing prices!).
+- **Quick Bonus**: `"Kal subah 11 baje interview schedule karo aur mera daily plan banao"` → **Calendar Card** (Google Calendar + `.ics`) + **Daily Execution Plan** card.
 
-## Measurable Workflow Outcomes (Observed)
-- **Local backend health latency**: < 20 ms
-- **Groq tool-call decision latency**: ~0.4–0.7 s (`openai/gpt-oss-120b` / `qwen/qwen3.8-27b`)
-- **Duplicate send prevention**: 100% blocked via atomic SQLite `pending -> executing -> completed` state + idempotency key
-- **Prompt-injection protection**: Webpage commands cannot trigger email/navigation tools without matching user intent
+## Fallback Guarantee
+- If internet/Groq or OAuth is unavailable on stage, MILO automatically keeps `DEMO DATA` clearly badged and deterministic Hinglish greetings + PDF/CSV/Planner + grounded DOM comparison operational.

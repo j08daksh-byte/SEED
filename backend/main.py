@@ -5,10 +5,13 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import re
 import secrets
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
+
+from email.utils import parseaddr
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, status
 from fastapi.middleware.cors import CORSMiddleware
@@ -319,7 +322,7 @@ def confirm_action(action_id: str, body: ConfirmActionRequest) -> dict[str, Any]
         except ValueError:
             pass
 
-    # Revalidate original account, live/demo mode, and authorization before claiming
+    # Revalidate original account, live/demo mode, and authorization before claiming (fail closed!)
     payload_preview = dict(existing["payload"])
     current_gmail = gmail_service.get_status()
     bound_mode = payload_preview.get("mode")
@@ -327,6 +330,18 @@ def confirm_action(action_id: str, body: ConfirmActionRequest) -> dict[str, Any]
     current_mode = current_gmail.get("mode")
     current_email = current_gmail.get("email")
 
+    if action_type := existing.get("action_type"):
+        if action_type.startswith("gmail_") and (not bound_mode or not bound_email):
+            raise HTTPException(
+                status_code=409,
+                detail="Fail-closed: pending Gmail action lacks verified account/mode binding.",
+            )
+
+    if current_mode in ("disconnected", "token_error"):
+        raise HTTPException(
+            status_code=409,
+            detail=f"Cannot execute action while mailbox state is '{current_mode}'.",
+        )
     if bound_mode and current_mode != bound_mode:
         raise HTTPException(
             status_code=409,
@@ -349,6 +364,21 @@ def confirm_action(action_id: str, body: ConfirmActionRequest) -> dict[str, Any]
             detail="Mailbox authorization/consent is not active for this live account.",
         )
 
+    # Validate final edited email fields BEFORE claiming execution slot
+    if existing.get("action_type") == "gmail_send":
+        cand_to = (body.to if body.to is not None else payload_preview.get("to", "")).strip()
+        cand_sub = (body.subject if body.subject is not None else payload_preview.get("subject", "")).strip()
+        cand_body = (body.body if body.body is not None else payload_preview.get("body", "")).strip()
+        if not cand_to or not cand_sub or not cand_body:
+            raise HTTPException(status_code=400, detail="Recipient, subject, and body are required.")
+        if "\r" in cand_to or "\n" in cand_to or "\r" in cand_sub or "\n" in cand_sub:
+            raise HTTPException(status_code=400, detail="Invalid line breaks in recipient or subject header.")
+        _, parsed_addr = parseaddr(cand_to)
+        if not parsed_addr or not re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", parsed_addr):
+            raise HTTPException(status_code=400, detail="Invalid recipient email address.")
+        if len(cand_sub) > 300 or len(cand_body) > 20000:
+            raise HTTPException(status_code=400, detail="Subject or message body exceeds allowed size limit.")
+
     claimed = db.claim_pending_action_for_execution(action_id)
     if not claimed:
         raise HTTPException(status_code=409, detail="Action is already executing or completed.")
@@ -361,9 +391,6 @@ def confirm_action(action_id: str, body: ConfirmActionRequest) -> dict[str, Any]
             final_to = (body.to if body.to is not None else payload.get("to", "")).strip()
             final_subject = (body.subject if body.subject is not None else payload.get("subject", "")).strip()
             final_body = (body.body if body.body is not None else payload.get("body", "")).strip()
-            if not final_to or not final_subject or not final_body:
-                db.complete_pending_action(action_id, "pending", {"error": "Missing recipient, subject, or body"})
-                raise HTTPException(status_code=400, detail="Recipient, subject, and body are required.")
 
             updated_payload = {
                 **payload,
@@ -371,6 +398,20 @@ def confirm_action(action_id: str, body: ConfirmActionRequest) -> dict[str, Any]
                 "subject": final_subject,
                 "body": final_body,
             }
+            executed_payload_hash = hashlib.sha256(
+                json.dumps(
+                    {
+                        "idempotency_key": claimed["idempotency_key"],
+                        "mode": bound_mode,
+                        "account_email": bound_email,
+                        "to": final_to,
+                        "subject": final_subject,
+                        "body": final_body,
+                        "thread_id": payload.get("thread_id"),
+                    },
+                    sort_keys=True,
+                ).encode("utf-8")
+            ).hexdigest()
 
             if body.save_as_draft_only:
                 if payload.get("draft_id"):
@@ -397,16 +438,42 @@ def confirm_action(action_id: str, body: ConfirmActionRequest) -> dict[str, Any]
                 thread_id=payload.get("thread_id"),
                 in_reply_to=payload.get("in_reply_to"),
             )
+            sent_obj = res.get("sent") or {}
             receipt_hash = hashlib.sha256(
-                json.dumps({"action_id": action_id, "to": final_to, "subject": final_subject, "res": res}, sort_keys=True).encode("utf-8")
+                json.dumps(
+                    {
+                        "action_id": action_id,
+                        "idempotency_key": claimed["idempotency_key"],
+                        "mode": bound_mode,
+                        "account_email": bound_email,
+                        "executed_payload_sha256": executed_payload_hash,
+                        "sent_id": sent_obj.get("id"),
+                        "sent_thread_id": sent_obj.get("threadId"),
+                    },
+                    sort_keys=True,
+                ).encode("utf-8")
             ).hexdigest()
+            res["executed_payload_sha256"] = executed_payload_hash
             res["receipt_sha256"] = receipt_hash
             db.complete_pending_action(action_id, "completed", res, updated_payload=updated_payload)
             db.log_event(
                 "gmail_send_confirmed",
-                {"action_id": action_id, "mode": res.get("mode"), "verified": res.get("verified"), "receipt_sha256": receipt_hash},
+                {
+                    "action_id": action_id,
+                    "mode": res.get("mode"),
+                    "account_email": bound_email,
+                    "verified": res.get("verified"),
+                    "executed_payload_sha256": executed_payload_hash,
+                    "receipt_sha256": receipt_hash,
+                },
             )
-            return {"status": "completed", "action_id": action_id, "receipt_sha256": receipt_hash, "result": res}
+            return {
+                "status": "completed",
+                "action_id": action_id,
+                "executed_payload_sha256": executed_payload_hash,
+                "receipt_sha256": receipt_hash,
+                "result": res,
+            }
 
         if action_type == "gmail_modify_labels":
             res = gmail_service.modify_labels(

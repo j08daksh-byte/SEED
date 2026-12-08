@@ -10,6 +10,11 @@
 | M6 | Packaging, Docs & Real Extension Screenshots | Done | `start_milo.bat`, `README.md`, `ARCHITECTURE.md`, `GOOGLE_CLOUD_SETUP.md`, `DEMO_SCRIPT.md`, genuine Edge MV3 screenshots |
 | M7 | Maximum Capability Expansion (PDF/CSV, Reports, Calendar, Form Assist, Voice, Memory) | Done | Verified `pypdf` extraction, `reportlab` PDF export, Hinglish `.ics` + Google Cal, FTS5 memory, secret redactor, and form assist |
 | M8 | Original MILO Intelligence & Autonomy Integration (Matrix, Daily Planner, Dedup, Auto-Memory) | Done | Created [MILO_INTEGRATION_MATRIX.md](MILO_INTEGRATION_MATRIX.md); verified multi-step tool loop, Hinglish P0–P3 daily schedule, `ToolCallDeduplicator`, and auto FTS5 retrieval |
+| M9 | **Presentation Stability & Acceptance Gate (`v1.0.0-presentation-freeze`)** | **FROZEN / READY** | Atomic `BEGIN IMMEDIATE` quota reservation (`max_retries=0`), strict free-tier eligibility, cross-account/disconnect/provider mail isolation, CRLF-validated SHA-256 receipts, Edge MV3 backend-restart & continuity verified, `recover_milo.bat` + judging [DEMO_SCRIPT.md](DEMO_SCRIPT.md) |
+
+## Feature Freeze Policy (Dec 10, 2026 Presentation)
+- **Status**: `FEATURE FROZEN` at `v1.0.0-presentation-freeze`. Only critical reliability fixes permitted prior to presentation.
+- **Unresolved External Blocker**: Live Google Gmail OAuth client credentials (`GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` or `backend/data/credentials.json`) must be supplied by the founder for live test-mailbox authorization per [GOOGLE_CLOUD_SETUP.md](GOOGLE_CLOUD_SETUP.md). Clearly labeled **DEMO DATA** offline fallback remains ready.
 
 ## Remaining Blocker / Founder Action Required
 - **Live Gmail API OAuth Verification**: `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` (or `backend/data/credentials.json`) are not yet provided in this workspace. Add test mailbox OAuth credentials per [GOOGLE_CLOUD_SETUP.md](GOOGLE_CLOUD_SETUP.md), connect via **Settings → Connect Gmail**, grant mailbox AI consent, and run a controlled live read/draft/send test on your authorized test Gmail account.

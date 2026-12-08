@@ -486,7 +486,7 @@ def test_autonomy_multi_step_planner_dedup_memory_and_failure_reporting(client, 
         async def list_models(self):
             return [{"id": "mock-zero-spend"}]
 
-        async def stream_chat(self, messages, tools=None, model=None, temperature=0.35, max_tokens=1800):
+        async def stream_chat(self, messages, tools=None, model=None, temperature=0.35, max_tokens=1800, quota_reserve_fn=None):
             self.turn += 1
             self.observed_messages.append(messages)
             if self.turn == 1:
@@ -545,4 +545,126 @@ def test_autonomy_multi_step_planner_dedup_memory_and_failure_reporting(client, 
     assert "Unapproved research domain" in sse_out
     assert "gsk_secret" not in str(mock_ai.observed_messages)
     assert "RETRIEVED_CONTEXT" in str(mock_ai.observed_messages[0])
+
+
+def test_cto_gate_atomic_quota_free_eligibility_mail_isolation_and_receipts(client, auth_headers, tmp_path):
+    import asyncio
+    from backend.ai.registry import verify_free_tier_eligibility
+    from backend.services.demo_data import DEMO_PROFILE_EMAIL
+    from backend.services.gmail_service import GmailService
+    from backend.services.orchestrator import ChatOrchestrator
+
+    # 1. Free-tier eligibility fails closed on enterprise/paid/unconfirmed providers
+    ok_groq, _ = verify_free_tier_eligibility("groq", "openai/gpt-oss-120b")
+    assert ok_groq is True
+    bad_ent, _ = verify_free_tier_eligibility("groq", "llama-3.3-70b-versatile")
+    assert bad_ent is False
+    bad_or, _ = verify_free_tier_eligibility("openrouter", "openai/gpt-4o")
+    assert bad_or is False
+    bad_cb, _ = verify_free_tier_eligibility("cerebras", "llama-3.3-70b")
+    assert bad_cb is False
+
+    # 2. Atomic quota reservation blocks before provider dispatch
+    import uuid
+    q_prov = f"atomic_q_{uuid.uuid4().hex[:8]}"
+    ok1, _ = db.reserve_quota_slot(q_prov, "openai/gpt-oss-120b", 100, max_rpm=1, max_rpd=10, max_tpd=5000)
+    ok2, _ = db.reserve_quota_slot(q_prov, "openai/gpt-oss-120b", 100, max_rpm=1, max_rpd=10, max_tpd=5000)
+    assert ok1 is True
+    assert ok2 is False
+
+    # 3. Fail-closed on missing binding + header injection + receipt binding
+    conv = db.create_conversation("Receipt & Isolation Check")
+    unbound = db.create_pending_action(
+        conversation_id=conv["id"],
+        action_type="gmail_send",
+        payload={"to": "a@example.test", "subject": "Hi", "body": "Body"},
+    )
+    r_unbound = client.post(f"/api/v1/actions/{unbound['id']}/confirm", json={}, headers=auth_headers)
+    assert r_unbound.status_code == 409
+
+    bound_act = db.create_pending_action(
+        conversation_id=conv["id"],
+        action_type="gmail_send",
+        payload={
+            "to": "hr@novastack-demo.test",
+            "subject": "App",
+            "body": "Initial",
+            "mode": "demo",
+            "account_email": DEMO_PROFILE_EMAIL,
+        },
+    )
+    # Reject CRLF header injection in edited recipient/subject
+    r_crlf = client.post(
+        f"/api/v1/actions/{bound_act['id']}/confirm",
+        json={"to": "hr@novastack-demo.test\r\nBcc: evil@attacker.test", "subject": "App", "body": "Body"},
+        headers=auth_headers,
+    )
+    assert r_crlf.status_code == 400
+
+    # Valid edit binds executed_payload_sha256 & receipt_sha256
+    r_ok = client.post(
+        f"/api/v1/actions/{bound_act['id']}/confirm",
+        json={"to": "hr@novastack-demo.test", "subject": "App Updated", "body": "Edited Body"},
+        headers=auth_headers,
+    )
+    assert r_ok.status_code == 200
+    assert len(r_ok.json()["executed_payload_sha256"]) == 64
+    assert len(r_ok.json()["receipt_sha256"]) == 64
+
+    # 4. Private Gmail history isolation across account/provider changes
+    db.add_message(
+        conv["id"],
+        "assistant",
+        "Private summary from liveaccount@gmail.com: Salary offer $120k",
+        tool_calls=[{"name": "gmail_search"}],
+        context_meta={
+            "has_mail_data": True,
+            "mode": "live",
+            "account_email": "liveaccount@gmail.com",
+            "provider": "groq",
+        },
+    )
+
+    from backend.ai.base import AIProvider, AIStreamEvent, ProviderCapabilities
+
+    class InspectingMockProvider(AIProvider):
+        def __init__(self):
+            self.seen_messages = []
+
+        def capabilities(self):
+            return ProviderCapabilities("scripted-mock", "mock", None, True, True, False, configured=True)
+
+        async def list_models(self):
+            return []
+
+        async def stream_chat(self, messages, tools=None, model=None, temperature=0.35, max_tokens=1800, quota_reserve_fn=None):
+            self.seen_messages = messages
+            yield AIStreamEvent(kind="delta", text="Clean isolated response.", model_used="mock")
+            yield AIStreamEvent(kind="done", model_used="mock")
+
+    mock_ai = InspectingMockProvider()
+    orch = ChatOrchestrator(settings, db, mock_ai, GmailService(settings, db))
+
+    async def run_isolated():
+        out = []
+        async for ev in orch.stream_turn(conv["id"], "What did we just discuss about Python?"):
+            out.append(ev)
+        return "".join(out)
+
+    asyncio.run(run_isolated())
+    # The liveaccount@gmail.com mail message MUST NOT be sent when current mode is demo/different account/provider
+    assert not any("Salary offer $120k" in str(m.get("content", "")) for m in mock_ai.seen_messages)
+
+    # 5. Broken gmail_token.json fails closed (does not fall back to demo_mode silently)
+    orig_token_path = settings.gmail_token_path
+    bad_tok = tmp_path / "broken_gmail_token.json"
+    bad_tok.write_text("{corrupt", encoding="utf-8")
+    settings.gmail_token_path = bad_tok
+    try:
+        st = GmailService(settings, db).get_status()
+        assert st["token_error"] is True
+        assert st["mode"] == "token_error"
+        assert st["demo_mode"] is False
+    finally:
+        settings.gmail_token_path = orig_token_path
 

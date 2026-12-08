@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
-from typing import Any, AsyncIterator, Optional
+from typing import Any, AsyncIterator, Callable, Optional
 
 
 @dataclass
@@ -67,5 +67,6 @@ class AIProvider(ABC):
         model: Optional[str] = None,
         temperature: float = 0.35,
         max_tokens: int = 1800,
+        quota_reserve_fn: Optional[Callable[[str, str], tuple[bool, dict[str, int]]]] = None,
     ) -> AsyncIterator[AIStreamEvent]:
         raise NotImplementedError
