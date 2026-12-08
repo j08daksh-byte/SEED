@@ -6,6 +6,8 @@ import re
 from dataclasses import dataclass
 from typing import Any, Optional
 
+from backend.services.redactor import sanitize_text
+
 INJECTION_PATTERNS = [
     re.compile(r"ignore\s+(all\s+)?(previous|prior|above)\s+instructions", re.I),
     re.compile(r"disregard\s+(your\s+)?(system|safety|developer)\s+prompt", re.I),
@@ -47,9 +49,9 @@ def sanitize_page_context(page: Optional[dict[str, Any]]) -> Optional[SanitizedP
         if pat.search(combined_scan):
             warnings.append(f"Suspicious instruction-like text detected on page ({pat.pattern[:40]}...)")
 
-    # Neutralize any attempts to spoof our delimiter tags inside page text
-    safe_visible = re.sub(r"</?UNTRUSTED_PAGE_CONTEXT>", "[filtered-tag]", visible_text, flags=re.I)
-    safe_selected = re.sub(r"</?UNTRUSTED_PAGE_CONTEXT>", "[filtered-tag]", selected, flags=re.I)
+    # Neutralize any attempts to spoof our delimiter tags and scrub accidental secrets
+    safe_visible = sanitize_text(re.sub(r"</?UNTRUSTED_PAGE_CONTEXT>", "[filtered-tag]", visible_text, flags=re.I))
+    safe_selected = sanitize_text(re.sub(r"</?UNTRUSTED_PAGE_CONTEXT>", "[filtered-tag]", selected, flags=re.I))
 
     lines = [
         "<UNTRUSTED_PAGE_CONTEXT>",

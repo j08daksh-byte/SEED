@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import secrets
 from typing import Any, Optional
 
@@ -318,12 +320,16 @@ def confirm_action(action_id: str, body: ConfirmActionRequest) -> dict[str, Any]
                 thread_id=payload.get("thread_id"),
                 in_reply_to=payload.get("in_reply_to"),
             )
+            receipt_hash = hashlib.sha256(
+                json.dumps({"action_id": action_id, "to": final_to, "subject": final_subject, "res": res}, sort_keys=True).encode("utf-8")
+            ).hexdigest()
+            res["receipt_sha256"] = receipt_hash
             db.complete_pending_action(action_id, "completed", res, updated_payload=updated_payload)
             db.log_event(
                 "gmail_send_confirmed",
-                {"action_id": action_id, "mode": res.get("mode"), "verified": res.get("verified")},
+                {"action_id": action_id, "mode": res.get("mode"), "verified": res.get("verified"), "receipt_sha256": receipt_hash},
             )
-            return {"status": "completed", "action_id": action_id, "result": res}
+            return {"status": "completed", "action_id": action_id, "receipt_sha256": receipt_hash, "result": res}
 
         if action_type == "gmail_modify_labels":
             res = gmail_service.modify_labels(
@@ -410,6 +416,25 @@ def gmail_oauth_callback(
 @app.post("/api/v1/gmail/disconnect", dependencies=[Depends(require_auth)])
 def gmail_disconnect() -> dict[str, Any]:
     return gmail_service.disconnect()
+
+
+# --- Contextual Memory ---
+@app.get("/api/v1/memory/search", dependencies=[Depends(require_auth)])
+def memory_search_endpoint(q: str, namespace: Optional[str] = None, limit: int = 5) -> dict[str, Any]:
+    hits = orchestrator.memory.search(query=q, namespace=namespace, limit=limit)
+    return {
+        "query": q,
+        "hits": [
+            {
+                "record_id": h.record_id,
+                "namespace": h.namespace,
+                "source_path": h.source_path,
+                "content": h.content,
+                "updated_at": h.updated_at,
+            }
+            for h in hits
+        ],
+    }
 
 
 # --- Navigator Helpers ---

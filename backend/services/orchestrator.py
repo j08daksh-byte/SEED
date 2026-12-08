@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import json
+import re
 from typing import Any, AsyncIterator, Optional
 
 from backend.ai.base import AIProvider, ToolCall
 from backend.config import Settings
 from backend.db import Database
+from backend.services.contextual_memory import ContextualMemory
 from backend.services.gmail_service import GmailAuthError, GmailService
 from backend.services.navigator_service import (
     APPROVED_SITES,
@@ -15,6 +17,38 @@ from backend.services.navigator_service import (
     parse_navigation_intent,
 )
 from backend.services.prompt_guard import sanitize_page_context, validate_tool_call_policy
+
+# Adapted from MILO chat_service.py zero-token EN/Hinglish greeting fast-path
+_SIMPLE_GREETING_RE = re.compile(
+    r"^(?:(?:hi|hello|hey|yo|namaste|namaskar|salaam|good\s+(?:morning|evening|afternoon|night))"
+    r"(?:\s+(?:milo|bhai|yaar))?(?:[\s,!.]+"
+    r"(?:(?:milo|bhai|yaar)[\s,!.]*)?"
+    r"(?:how\s+are\s+you|(?:kase|kaise|kaisi)\s+ho|kya\s+(?:haal(?:\s+hai)?|kar\s+rahe\s+ho|chal\s+raha\s+hai|scene\s+hai)|sab\s+theek(?:\s+hai)?|aur\s+batao))?"
+    r"|thanks|thank\s+you|shukriya|dhanyawad|ok|okay|cool"
+    r"|how\s+are\s+you|who\s+are\s+you|what\s+is\s+your\s+name"
+    r"|(?:(?:milo|bhai|yaar)\s+)?(?:kase|kaise|kaisi)\s+ho"
+    r"|(?:kya\s+(?:haal(?:\s+hai)?|kar\s+rahe\s+ho|chal\s+raha\s+hai|scene\s+hai))"
+    r"|sab\s+theek(?:\s+hai)?|theek\s+ho|aur\s+batao)"
+    r"(?:\s+(?:milo|bhai|yaar))?[!.,?\s]*$",
+    re.IGNORECASE,
+)
+_HINGLISH_MARKERS = (
+    "kase", "kaise", "kaisi", "kya haal", "theek", "namaste", "namaskar",
+    "salaam", "shukriya", "dhanyawad", "kar rahe", "chal raha", "scene", "aur batao",
+)
+
+# Tool permission classification adapted from MILO unified_tool_broker.py
+TOOL_PERMISSION_LEVELS: dict[str, str] = {
+    "gmail_search": "READ_ONLY",
+    "gmail_read_thread": "READ_ONLY",
+    "gmail_create_draft": "SAFE_RESTRICTED_WRITE",
+    "gmail_propose_send": "CONSEQUENTIAL_MUTATION",
+    "gmail_modify_labels": "CONSEQUENTIAL_MUTATION",
+    "navigator_prepare_search": "READ_ONLY",
+    "navigator_compare_observed": "READ_ONLY",
+    "memory_search": "READ_ONLY",
+    "memory_save_note": "SAFE_RESTRICTED_WRITE",
+}
 
 TOOLS_SCHEMA: list[dict[str, Any]] = [
     {
@@ -153,6 +187,35 @@ TOOLS_SCHEMA: list[dict[str, Any]] = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "memory_search",
+            "description": "Search local SQLite FTS5 contextual memory for previously captured pages or saved user notes.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string", "description": "Keywords to retrieve from local memory"},
+                },
+                "required": ["query"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "memory_save_note",
+            "description": "Save a user preference, portfolio URL, or study/interview note into local FTS5 contextual memory.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "title": {"type": "string", "description": "Short key/title for the note"},
+                    "content": {"type": "string", "description": "Content to remember (no secrets)"},
+                },
+                "required": ["title", "content"],
+            },
+        },
+    },
 ]
 
 
@@ -260,11 +323,13 @@ class ChatOrchestrator:
         db: Database,
         ai_provider: AIProvider,
         gmail_service: GmailService,
+        memory: Optional[ContextualMemory] = None,
     ) -> None:
         self.settings = settings
         self.db = db
         self.ai = ai_provider
         self.gmail = gmail_service
+        self.memory = memory or ContextualMemory(settings.db_path.parent / "milo_memory.db")
 
     async def stream_turn(
         self,
@@ -289,8 +354,52 @@ class ChatOrchestrator:
         # Save user message
         self.db.add_message(conv_id, "user", user_message)
 
-        # Sanitize page context if present
+        # Zero-token deterministic greeting fast-path (when no page context is attached)
+        cleaned_msg = " ".join(user_message.strip().split())
+        if not page_context and _SIMPLE_GREETING_RE.match(cleaned_msg):
+            lower_msg = cleaned_msg.lower()
+            is_hinglish = language_pref == "hinglish" or any(m in lower_msg for m in _HINGLISH_MARKERS)
+            if is_hinglish:
+                reply = (
+                    "Namaste! Main MILO hoon — aapka browser companion. "
+                    "Aap mujhse English, Hindi, ya Hinglish mein emails check karne, active webpage samajhne (Page Lens), "
+                    "ya Amazon/Flipkart par budget search karne ko bol sakte hain."
+                )
+            elif language_pref == "hi":
+                reply = (
+                    "नमस्ते! मैं MILO हूँ — आपका AI ब्राउज़र साथी। "
+                    "आप मुझसे ईमेल देखने, वर्तमान वेबपेज का विश्लेषण करने (Page Lens), "
+                    "या सुरक्षित वेब सर्च करने के लिए कह सकते हैं।"
+                )
+            else:
+                reply = (
+                    "Hey! I'm MILO, your AI browser companion. "
+                    "Ask me to check your inbox & deadlines, analyze your current tab with Page Lens, "
+                    "or search & compare products within budget."
+                )
+            yield _sse("status", {"stage": "fast_path", "label": "Instant local reply (0 AI tokens)"})
+            yield _sse("delta", {"text": reply})
+            self.db.add_message(conv_id, "assistant", reply)
+            yield _sse("suggestions", {"items": _compute_followup_chips(False, [], [], user_message)})
+            yield _sse(
+                "done",
+                {
+                    "conversation_id": conv_id,
+                    "model_used": "deterministic-local",
+                    "used_tools": [],
+                    "sources": [],
+                },
+            )
+            return
+
+        # Sanitize page context if present and index into local FTS5 memory
         sanitized_page = sanitize_page_context(page_context)
+        if sanitized_page and sanitized_page.url:
+            self.memory.upsert(
+                namespace="page_lens",
+                source_path=sanitized_page.url,
+                content=f"Title: {sanitized_page.title}\nURL: {sanitized_page.url}\n{sanitized_page.wrapped_text[:3500]}",
+            )
         if sanitized_page and sanitized_page.injection_warnings:
             yield _sse(
                 "status",
@@ -725,6 +834,43 @@ class ChatOrchestrator:
                         **comparison,
                         "ok": True,
                         "summary": f"Compared {comparison['observed_count']} observed items",
+                    },
+                    cards,
+                    sources,
+                )
+
+            if tc.name == "memory_search":
+                q = str(args.get("query") or "")
+                hits = self.memory.search(query=q, limit=5)
+                return (
+                    {
+                        "ok": True,
+                        "hits": [
+                            {
+                                "namespace": h.namespace,
+                                "source": h.source_path,
+                                "content": h.content[:900],
+                                "updated_at": h.updated_at,
+                            }
+                            for h in hits
+                        ],
+                        "summary": f"Found {len(hits)} memory hit(s)",
+                    },
+                    cards,
+                    sources,
+                )
+
+            if tc.name == "memory_save_note":
+                title = str(args.get("title") or "note").strip()
+                content = str(args.get("content") or "").strip()
+                written = self.memory.upsert(namespace="user_notes", source_path=title, content=content)
+                return (
+                    {
+                        "ok": True,
+                        "saved": True,
+                        "changed": written,
+                        "title": title,
+                        "summary": f"Saved note '{title}'",
                     },
                     cards,
                     sources,

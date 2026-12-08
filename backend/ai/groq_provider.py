@@ -18,9 +18,17 @@ from backend.config import Settings
 
 GROQ_BASE_URL = "https://api.groq.com/openai/v1"
 
+# Adapted from MILO FreeProviderAdapter allowlist & $0.00 spend guard
+ALLOWED_FREE_MODELS: tuple[str, ...] = (
+    "openai/gpt-oss-120b",
+    "openai/gpt-oss-20b",
+    "qwen/qwen3.8-27b",
+)
+ENTERPRISE_ONLY_MODELS: tuple[str, ...] = ("llama-3.3-70b-versatile",)
+
 
 class GroqProvider(AIProvider):
-    """Groq adapter supporting streaming, structured tool calling, and fallback models."""
+    """Groq adapter supporting streaming, structured tool calling, allowlist guard, and fallback models."""
 
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
@@ -89,8 +97,15 @@ class GroqProvider(AIProvider):
             )
             return
 
-        candidate_models = [model or self.settings.default_model]
-        if self.settings.fallback_model and self.settings.fallback_model not in candidate_models:
+        requested = (model or self.settings.default_model).strip()
+        if requested in ENTERPRISE_ONLY_MODELS or requested not in ALLOWED_FREE_MODELS:
+            requested = self.settings.default_model
+        candidate_models = [requested]
+        if (
+            self.settings.fallback_model
+            and self.settings.fallback_model in ALLOWED_FREE_MODELS
+            and self.settings.fallback_model not in candidate_models
+        ):
             candidate_models.append(self.settings.fallback_model)
 
         last_error: Optional[AIStreamEvent] = None

@@ -131,6 +131,7 @@ def test_demo_mail_confirmation_and_duplicate_send_prevention(client, auth_heade
     d1 = r1.json()
     assert d1["status"] == "completed"
     assert d1["result"]["verified"] is True
+    assert len(d1["receipt_sha256"]) == 64
 
     # Second confirm MUST NOT duplicate-send
     r2 = client.post(
@@ -215,9 +216,46 @@ def test_unavailable_ai_provider_error_handling(client, auth_headers, monkeypatc
     monkeypatch.setattr(settings, "groq_api_key", "")
     resp = client.post(
         "/api/v1/chat/stream",
-        json={"message": "Hello MILO"},
+        json={"message": "Hello, explain FastAPI routing in detail please."},
         headers=auth_headers,
     )
     assert resp.status_code == 200
     assert "missing_api_key" in resp.text
+
+
+def test_zero_token_hinglish_greeting_fast_path(client, auth_headers):
+    resp = client.post(
+        "/api/v1/chat/stream",
+        json={"message": "Namaste MILO kaise ho?"},
+        headers=auth_headers,
+    )
+    assert resp.status_code == 200
+    raw = resp.text
+    assert "deterministic-local" in raw
+    assert "Namaste!" in raw
+
+
+def test_secret_redactor_and_fts5_contextual_memory(client, auth_headers, tmp_path):
+    from backend.services.contextual_memory import ContextualMemory
+    from backend.services.redactor import contains_secret, sanitize_text
+
+    leaked = "My key is gsk_1234567890abcdefghij12345 and AIzaSyDummySecretValue1234567890abcdef"
+    assert contains_secret(leaked) is True
+    scrubbed = sanitize_text(leaked)
+    assert "gsk_" not in scrubbed
+    assert "AIza" not in scrubbed
+    assert "[REDACTED_CREDENTIAL]" in scrubbed
+
+    mem = ContextualMemory(tmp_path / "mem_test.db")
+    assert mem.upsert("user_notes", "portfolio", "Portfolio: https://example.com/alex token=gsk_abcdefghijklmnopqrstuvwxyz123") is True
+    # SHA-256 deduplication skips identical write
+    assert mem.upsert("user_notes", "portfolio", "Portfolio: https://example.com/alex token=gsk_abcdefghijklmnopqrstuvwxyz123") is False
+    hits = mem.search("portfolio example", namespace="user_notes")
+    assert len(hits) == 1
+    assert "gsk_" not in hits[0].content
+
+    # Also test endpoint
+    r = client.get("/api/v1/memory/search?q=novastack", headers=auth_headers)
+    assert r.status_code == 200
+    assert "hits" in r.json()
 
