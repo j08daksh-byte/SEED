@@ -42,12 +42,27 @@ const el = {
   btnAttachDoc: document.getElementById("btnAttachDoc"),
   btnVoiceMic: document.getElementById("btnVoiceMic"),
   btnSend: document.getElementById("btnSend"),
+  btnCapabilities: document.getElementById("btnCapabilities"),
   btnHistory: document.getElementById("btnHistory"),
   btnNewChat: document.getElementById("btnNewChat"),
   btnSettings: document.getElementById("btnSettings"),
+  drawerCapabilities: document.getElementById("drawerCapabilities"),
   drawerHistory: document.getElementById("drawerHistory"),
   drawerSettings: document.getElementById("drawerSettings"),
+  capabilitiesList: document.getElementById("capabilitiesList"),
   historyList: document.getElementById("historyList"),
+  editionBadge: document.getElementById("editionBadge"),
+  localGroqKeyWrap: document.getElementById("localGroqKeyWrap"),
+  onboardProgress: document.getElementById("onboardProgress"),
+  obStepAuth: document.getElementById("obStepAuth"),
+  obStepLens: document.getElementById("obStepLens"),
+  obStepMail: document.getElementById("obStepMail"),
+  obDotAuth: document.getElementById("obDotAuth"),
+  obDotLens: document.getElementById("obDotLens"),
+  obDotMail: document.getElementById("obDotMail"),
+  lnkProductHome: document.getElementById("lnkProductHome"),
+  lnkPrivacyPolicy: document.getElementById("lnkPrivacyPolicy"),
+  lnkTermsService: document.getElementById("lnkTermsService"),
   setBackendNote: document.getElementById("setBackendNote"),
   setAiNote: document.getElementById("setAiNote"),
   setGmailNote: document.getElementById("setGmailNote"),
@@ -237,6 +252,13 @@ async function refreshBackendStatus() {
     state.authMode = healthData.env === "production" ? "bearer_user_session" : "local_token";
     el.localPairControls?.classList.toggle("hidden", state.authMode === "bearer_user_session");
     el.prodAuthControls?.classList.toggle("hidden", state.authMode !== "bearer_user_session");
+    el.localGroqKeyWrap?.classList.toggle("hidden", state.authMode === "bearer_user_session");
+    if (el.editionBadge) {
+      el.editionBadge.textContent = healthData.env === "production" ? "CLOUD" : "LOCAL";
+    }
+    if (el.lnkProductHome) el.lnkProductHome.href = `${BACKEND_BASE}/`;
+    if (el.lnkPrivacyPolicy) el.lnkPrivacyPolicy.href = `${BACKEND_BASE}/privacy`;
+    if (el.lnkTermsService) el.lnkTermsService.href = `${BACKEND_BASE}/terms`;
 
     el.statusBackend.textContent = "● Online";
     el.statusBackend.className = "pill pill-ok";
@@ -250,6 +272,7 @@ async function refreshBackendStatus() {
       const extId = chrome?.runtime?.id || "unknown";
       el.btnAuthLogout?.classList.add("hidden");
       el.btnDeleteAccount?.classList.add("hidden");
+      updateOnboardingChecklist(false);
       el.setBackendNote.textContent =
         state.authMode === "bearer_user_session"
           ? `Hosted backend online (${BACKEND_BASE}). Sign in or register below.`
@@ -318,16 +341,41 @@ async function refreshBackendStatus() {
     }
 
     hideBanner();
+    updateOnboardingChecklist(true);
   } catch (err) {
     state.backendOnline = false;
     el.statusBackend.textContent = "● Offline";
     el.statusBackend.className = "pill pill-err";
     el.setBackendNote.textContent = `Offline: ${err.message}`;
+    updateOnboardingChecklist(false);
+    const offlineMsg =
+      state.authMode === "bearer_user_session"
+        ? `MILO service (${BACKEND_BASE}) is waking up or unreachable. Retry in a few seconds.`
+        : "Local MILO backend (127.0.0.1:8788) is offline. Run start_milo.bat and retry.";
     showBanner(
-      "Local MILO backend (127.0.0.1:8788) is offline. Run start_milo.bat and retry.",
+      offlineMsg,
       [{ label: "Retry", primary: true, onClick: refreshBackendStatus }],
       true
     );
+  }
+}
+
+function updateOnboardingChecklist(isAuthed) {
+  const authReady = Boolean(state.backendOnline && isAuthed);
+  const lensReady = Boolean(state.capturedPage);
+  const mailReady = Boolean(state.config?.gmail?.connected || state.config?.gmail?.demo_mode);
+  const doneCount = [authReady, lensReady, mailReady].filter(Boolean).length;
+
+  el.obDotAuth?.classList.toggle("done", authReady);
+  if (el.obDotAuth) el.obDotAuth.textContent = authReady ? "✓" : "1";
+  el.obDotLens?.classList.toggle("done", lensReady);
+  if (el.obDotLens) el.obDotLens.textContent = lensReady ? "✓" : "2";
+  el.obDotMail?.classList.toggle("done", mailReady);
+  if (el.obDotMail) el.obDotMail.textContent = mailReady ? "✓" : "3";
+
+  if (el.onboardProgress) {
+    el.onboardProgress.textContent = `${doneCount} / 3 ready`;
+    el.onboardProgress.className = doneCount === 3 ? "pill pill-ok" : "pill pill-muted";
   }
 }
 
@@ -345,6 +393,7 @@ function updateLensUI() {
     el.lensSubtitle.textContent = "Click Capture Page to ground MILO in the active tab";
     el.btnClearPage.classList.add("hidden");
   }
+  updateOnboardingChecklist(Boolean(state.config));
   renderAttachmentChips();
 }
 
@@ -608,9 +657,21 @@ function renderActionCard(container, card) {
         const badge = div.querySelector(".card-badge");
         badge.className = "card-badge verified";
         badge.textContent = data.result?.is_demo ? "DEMO SENT" : "VERIFIED SENT";
-        resultEl.textContent = data.result?.is_demo
-          ? `Demo simulation complete (ID: ${data.result?.sent?.id}). No real email was sent.`
-          : `Verified sent via Gmail API (ID: ${data.result?.sent?.id}, Thread: ${data.result?.sent?.threadId}).`;
+        const receiptHash = data.receipt_sha256 || data.result?.receipt_sha256 || "";
+        const payloadHash = data.executed_payload_sha256 || data.result?.executed_payload_sha256 || "";
+        resultEl.innerHTML = "";
+        const recBox = document.createElement("div");
+        recBox.className = "receipt-box";
+        recBox.innerHTML = data.result?.is_demo
+          ? `<strong>Demo Simulation Receipt</strong><span>ID: ${escapeHtml(data.result?.sent?.id || data.action_id)} · No real email transmitted</span>`
+          : `<strong>Verified Gmail API Receipt</strong><span>Msg ID: ${escapeHtml(data.result?.sent?.id || "")} · Thread: ${escapeHtml(data.result?.sent?.threadId || "")}</span>`;
+        if (receiptHash || payloadHash) {
+          const hSpan = document.createElement("span");
+          hSpan.className = "receipt-hash";
+          hSpan.textContent = `Receipt SHA-256: ${(receiptHash || payloadHash).slice(0, 24)}…`;
+          recBox.appendChild(hSpan);
+        }
+        resultEl.appendChild(recBox);
         resultEl.classList.remove("hidden");
         div.querySelector(".card-actions").classList.add("hidden");
       } catch (err) {
@@ -1292,9 +1353,59 @@ document.querySelectorAll(".quick-card").forEach((card) => {
   });
 });
 
+async function openCapabilitiesDrawer() {
+  el.drawerCapabilities?.classList.remove("hidden");
+  if (!el.capabilitiesList) return;
+  el.capabilitiesList.innerHTML = "<p class='muted'>Loading live capabilities...</p>";
+  try {
+    const resp = await apiFetch("/api/v1/capabilities");
+    if (!resp.ok) throw new Error("Sign in or pair backend to view live capability status.");
+    const data = await resp.json();
+    const caps = data.capabilities || [];
+    el.capabilitiesList.innerHTML = "";
+    caps.forEach((cap) => {
+      const card = document.createElement("div");
+      card.className = "cap-card";
+      const badgeCls =
+        cap.status === "ready" || cap.status === "live"
+          ? "pill-ok"
+          : cap.status === "demo"
+            ? "pill-demo"
+            : "pill-muted";
+      card.innerHTML = `
+        <div class="cap-head">
+          <span class="cap-name">${escapeHtml(cap.name)}</span>
+          <span class="pill ${badgeCls}">${escapeHtml(cap.status)}</span>
+        </div>
+        <div class="cap-perm">${escapeHtml(cap.permission_level)}</div>
+      `;
+      if (cap.example_prompt) {
+        card.addEventListener("click", () => {
+          el.drawerCapabilities.classList.add("hidden");
+          el.chatInput.value = cap.example_prompt;
+          el.chatInput.focus();
+        });
+      }
+      el.capabilitiesList.appendChild(card);
+    });
+  } catch (err) {
+    el.capabilitiesList.innerHTML = `<p class="muted">${escapeHtml(err.message)}</p>`;
+  }
+}
+
 el.btnNewChat.addEventListener("click", startNewChat);
+el.btnCapabilities?.addEventListener("click", openCapabilitiesDrawer);
 el.btnHistory.addEventListener("click", openHistoryDrawer);
 el.btnSettings.addEventListener("click", () => {
+  el.drawerSettings.classList.remove("hidden");
+  refreshBackendStatus();
+});
+el.obStepAuth?.addEventListener("click", () => {
+  el.drawerSettings.classList.remove("hidden");
+  refreshBackendStatus();
+});
+el.obStepLens?.addEventListener("click", () => captureActivePage());
+el.obStepMail?.addEventListener("click", () => {
   el.drawerSettings.classList.remove("hidden");
   refreshBackendStatus();
 });

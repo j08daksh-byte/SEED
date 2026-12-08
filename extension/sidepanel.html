@@ -15,7 +15,7 @@
           <span class="orb-core"></span>
         </div>
         <div class="brand-text">
-          <div class="brand-title">MILO <span class="badge-edition">HACKATHON</span></div>
+          <div class="brand-title">MILO <span id="editionBadge" class="badge-edition">COMPANION</span></div>
           <div class="status-row">
             <span id="statusBackend" class="pill pill-muted" title="Local Backend Status">● Connecting</span>
             <span id="statusMail" class="pill pill-muted" title="Gmail / Demo Mode">Mail: —</span>
@@ -23,6 +23,9 @@
         </div>
       </div>
       <div class="header-actions">
+        <button id="btnCapabilities" class="icon-btn" title="Discover Capabilities" aria-label="Discover Capabilities">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>
+        </button>
         <button id="btnHistory" class="icon-btn" title="Conversation History" aria-label="Conversation History">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l3 2"/></svg>
         </button>
@@ -71,6 +74,26 @@
         <p class="hero-sub">
           MILO connects your live browser context, official Gmail tools, and bounded web search — grounded in evidence and confirmed before action.
         </p>
+        <div id="onboardingCard" class="onboard-card">
+          <div class="onboard-head">
+            <span class="onboard-title">Quick Setup</span>
+            <span id="onboardProgress" class="pill pill-muted">0 / 3 ready</span>
+          </div>
+          <div class="onboard-steps">
+            <button id="obStepAuth" class="ob-step" type="button">
+              <span class="ob-dot" id="obDotAuth">1</span>
+              <span>Connect account / backend</span>
+            </button>
+            <button id="obStepLens" class="ob-step" type="button">
+              <span class="ob-dot" id="obDotLens">2</span>
+              <span>Try Page Lens capture on any tab</span>
+            </button>
+            <button id="obStepMail" class="ob-step" type="button">
+              <span class="ob-dot" id="obDotMail">3</span>
+              <span>Link Gmail OAuth or keep Demo Sandbox</span>
+            </button>
+          </div>
+        </div>
         <div class="quick-grid">
           <button class="quick-card" data-prompt="Check my important emails, deadlines, and action items.">
             <span class="qc-tag">MILO MAIL</span>
@@ -143,6 +166,18 @@
       <div id="historyList" class="drawer-body"></div>
     </aside>
 
+    <!-- Capabilities Discovery Drawer -->
+    <aside id="drawerCapabilities" class="drawer hidden" aria-label="Capabilities Discovery">
+      <div class="drawer-head">
+        <h2>Capabilities & Safety</h2>
+        <button class="icon-btn close-drawer" data-target="drawerCapabilities" aria-label="Close">✕</button>
+      </div>
+      <div class="drawer-body">
+        <p class="muted" style="margin-bottom:8px;">Click any capability below to try a sample workflow in chat.</p>
+        <div id="capabilitiesList" class="cap-grid"></div>
+      </div>
+    </aside>
+
     <!-- Settings Drawer -->
     <aside id="drawerSettings" class="drawer hidden" aria-label="Settings and Connections">
       <div class="drawer-head">
@@ -178,10 +213,12 @@
             <option value="qwen/qwen3.8-27b">qwen/qwen3.8-27b (Groq Fast)</option>
             <option value="openai/gpt-oss-20b">openai/gpt-oss-20b (Groq Compact)</option>
           </select>
-          <label class="field-label">Update Local GROQ_API_KEY (stored in .env only)</label>
-          <div class="row-gap">
-            <input id="inpGroqKey" type="password" class="input-field" placeholder="gsk_... (never exposed to UI)" />
-            <button id="btnSaveGroqKey" class="btn-teal-sm">Save Key</button>
+          <div id="localGroqKeyWrap">
+            <label class="field-label">Update Local GROQ_API_KEY (stored in .env only)</label>
+            <div class="row-gap">
+              <input id="inpGroqKey" type="password" class="input-field" placeholder="gsk_... (never exposed to UI)" />
+              <button id="btnSaveGroqKey" class="btn-teal-sm">Save Key</button>
+            </div>
           </div>
         </div>
 
@@ -200,6 +237,18 @@
             <input type="checkbox" id="chkDemoMode" />
             <span>Enable clearly labeled Demo Mode when Gmail is disconnected</span>
           </label>
+        </div>
+
+        <div class="setting-card">
+          <h3>Privacy, Terms & Data Control</h3>
+          <p class="muted">
+            MILO only reads the active tab when you click Capture Page or toggle Use Lens. OAuth tokens are encrypted per user; actions require your explicit confirmation.
+          </p>
+          <div class="row-gap" style="flex-wrap:wrap;">
+            <a id="lnkProductHome" class="btn-ghost-sm legal-link" href="#" target="_blank" rel="noopener noreferrer">Product Home</a>
+            <a id="lnkPrivacyPolicy" class="btn-ghost-sm legal-link" href="#" target="_blank" rel="noopener noreferrer">Privacy Policy</a>
+            <a id="lnkTermsService" class="btn-ghost-sm legal-link" href="#" target="_blank" rel="noopener noreferrer">Terms</a>
+          </div>
         </div>
       </div>
     </aside>

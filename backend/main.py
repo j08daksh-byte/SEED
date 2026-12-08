@@ -37,6 +37,11 @@ from backend.services.navigator_service import build_grounded_comparison, parse_
 from backend.services.orchestrator import ChatOrchestrator
 from backend.services.planner_service import build_daily_execution_plan, complete_task
 from backend.services.rate_limiter import rate_limiter
+from backend.web.public_pages import (
+    render_landing_page,
+    render_privacy_policy,
+    render_terms_of_service,
+)
 
 db = Database(settings.db_path)
 ai_provider = get_ai_provider(settings)
@@ -204,7 +209,41 @@ class NavigatorCompareRequest(BaseModel):
     source_url: str = ""
 
 
-# --- Public / Pairing / Health Routes ---
+# --- Public Website, Legal & Health Routes ---
+@app.get("/", response_class=HTMLResponse)
+def landing_page(request: Request) -> HTMLResponse:
+    base = settings.public_base_url or str(request.base_url).rstrip("/")
+    return HTMLResponse(render_landing_page(base))
+
+
+@app.get("/privacy", response_class=HTMLResponse)
+def privacy_page(request: Request) -> HTMLResponse:
+    base = settings.public_base_url or str(request.base_url).rstrip("/")
+    return HTMLResponse(render_privacy_policy(base))
+
+
+@app.get("/terms", response_class=HTMLResponse)
+def terms_page(request: Request) -> HTMLResponse:
+    base = settings.public_base_url or str(request.base_url).rstrip("/")
+    return HTMLResponse(render_terms_of_service(base))
+
+
+@app.get("/ready")
+def readiness_check() -> dict[str, Any]:
+    try:
+        with db.connect() as conn:
+            conn.execute("SELECT 1").fetchone()
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail=f"Database not ready: {exc}") from exc
+    caps = ai_provider.capabilities()
+    return {
+        "ready": True,
+        "env": settings.env,
+        "db": "ok",
+        "ai_configured": caps.configured,
+    }
+
+
 @app.get("/health")
 def health() -> dict[str, Any]:
     caps = ai_provider.capabilities()
@@ -723,9 +762,9 @@ def gmail_disconnect(user: AuthenticatedUser = Depends(require_auth)) -> dict[st
 
 
 # --- Unified Capabilities, Documents & Exports ---
-@app.get("/api/v1/capabilities", dependencies=[Depends(require_auth)])
-def capabilities_endpoint() -> dict[str, Any]:
-    return get_capability_catalog(settings, ai_provider, gmail_service)
+@app.get("/api/v1/capabilities")
+def capabilities_endpoint(user: AuthenticatedUser = Depends(require_auth)) -> dict[str, Any]:
+    return get_capability_catalog(settings, ai_provider, gmail_service, user_id=user.user_id)
 
 
 @app.post("/api/v1/documents/extract")

@@ -943,3 +943,67 @@ def test_multi_user_production_security_encryption_revocation_rate_limit_and_com
     assert orchestrator.memory.search(query="X99", limit=5, user_id=uid_a) == []
 
 
+def test_public_release_pages_readiness_capabilities_and_dual_store_builds(client, auth_headers, monkeypatch):
+    import json
+    import shutil
+    import uuid
+    import zipfile
+    from scripts.build_extension import DIST_DIR, build_extension
+
+    # 1. Public web endpoints work without auth even in production mode
+    monkeypatch.setattr(settings, "env", "production")
+    monkeypatch.setattr(settings, "public_base_url", "https://milo-companion-api.onrender.com")
+    monkeypatch.setenv("MILO_SITE_VERIFICATION_TOKEN", "verify-tok-123")
+
+    home = client.get("/")
+    priv = client.get("/privacy")
+    terms = client.get("/terms")
+    ready = client.get("/ready")
+
+    assert home.status_code == 200 and "text/html" in home.headers["content-type"]
+    assert 'google-site-verification" content="verify-tok-123"' in home.text
+    assert "https://milo-companion-api.onrender.com/privacy" in home.text
+    assert "Google API Services User Data Policy" in home.text
+
+    assert priv.status_code == 200 and "Limited Use" in priv.text
+    assert "gmail.modify" in priv.text and "/api/v1/account" in priv.text
+    assert terms.status_code == 200 and "Terms of Service" in terms.text
+
+    assert ready.status_code == 200 and ready.json()["ready"] is True
+    assert ready.json()["db"] == "ok"
+
+    # 2. Capabilities catalog requires auth in production & returns example prompts
+    monkeypatch.setattr(settings, "env", "local")
+    cap_resp = client.get("/api/v1/capabilities", headers=auth_headers)
+    assert cap_resp.status_code == 200
+    caps = cap_resp.json()["capabilities"]
+    assert len(caps) >= 8 and all(c.get("example_prompt") for c in caps)
+
+    # 3. Chrome + Edge store package builds validate icons, homepage_url, and zero localhost
+    tag = uuid.uuid4().hex[:6]
+    for store in ("chrome", "edge"):
+        out_name = f"test_{store}_{tag}"
+        zip_p = build_extension(
+            env="production",
+            api_url="https://milo-companion-api.onrender.com",
+            homepage_url="https://milo-companion-api.onrender.com/",
+            output_name=out_name,
+            store_target=store,
+        )
+        try:
+            with zipfile.ZipFile(zip_p, "r") as zf:
+                names = set(zf.namelist())
+                assert "manifest.json" in names and "config.js" in names
+                assert "icons/icon128.png" in names and "icons/icon16.png" in names
+                manifest = json.loads(zf.read("manifest.json").decode("utf-8"))
+                cfg = zf.read("config.js").decode("utf-8")
+                assert manifest["homepage_url"] == "https://milo-companion-api.onrender.com/"
+                assert manifest["host_permissions"] == ["https://milo-companion-api.onrender.com/*"]
+                assert f'TARGET_STORE: "{store}"' in cfg
+                assert "127.0.0.1" not in cfg
+        finally:
+            shutil.rmtree(DIST_DIR / out_name, ignore_errors=True)
+            zip_p.unlink(missing_ok=True)
+
+
+

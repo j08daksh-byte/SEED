@@ -905,3 +905,154 @@ html, body {
   from { opacity: 0; transform: translateY(3px); }
   to { opacity: 1; transform: translateY(0); }
 }
+
+/* Onboarding Checklist Card */
+.onboard-card {
+  width: 100%;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 10px 11px;
+  text-align: left;
+  margin-bottom: 10px;
+}
+
+.onboard-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 7px;
+}
+
+.onboard-title {
+  font-size: 11.5px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  color: var(--teal-bright);
+  text-transform: uppercase;
+}
+
+.onboard-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.ob-step {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 6px 8px;
+  color: var(--text);
+  font-size: 11.5px;
+  cursor: pointer;
+  text-align: left;
+  transition: border-color 0.15s ease;
+}
+
+.ob-step:hover {
+  border-color: var(--border-teal);
+}
+
+.ob-dot {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  font-size: 10px;
+  font-weight: 700;
+  background: var(--surface-3);
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.ob-dot.done {
+  background: var(--green-soft);
+  color: var(--green);
+  border: 1px solid rgba(52, 211, 153, 0.4);
+}
+
+/* Capability Discovery Drawer */
+.cap-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.cap-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  cursor: pointer;
+  transition: border-color 0.15s ease;
+}
+
+.cap-card:hover {
+  border-color: var(--border-teal);
+}
+
+.cap-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.cap-name {
+  font-weight: 600;
+  font-size: 12px;
+}
+
+.cap-perm {
+  font-size: 10px;
+  color: var(--text-dim);
+  font-family: var(--font-mono);
+}
+
+/* Cryptographic Receipt Box */
+.receipt-box {
+  margin-top: 6px;
+  padding: 7px 9px;
+  border-radius: 8px;
+  border: 1px solid rgba(52, 211, 153, 0.28);
+  background: rgba(52, 211, 153, 0.06);
+  font-size: 11px;
+  color: var(--text);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.receipt-hash {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--teal-bright);
+  word-break: break-all;
+}
+
+.legal-link {
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+}
+
+@media (max-width: 360px) {
+  .lens-bar {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .lens-actions {
+    justify-content: flex-end;
+  }
+  .quick-grid {
+    grid-template-columns: 1fr;
+  }
+}
