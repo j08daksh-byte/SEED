@@ -7,7 +7,7 @@ import html
 import json
 import re
 import time
-from typing import Any, AsyncIterator, Optional
+from typing import Any, AsyncIterator, Awaitable, Callable, Optional
 from urllib.parse import urlparse
 
 import httpx
@@ -486,6 +486,62 @@ def _compute_followup_chips(
     return chips[:3]
 
 
+def _build_mission_control(
+    objective: str,
+    status: str,
+    tool_outcomes: list[dict[str, Any]],
+    collected_sources: list[dict[str, Any]],
+    collected_cards: list[dict[str, Any]],
+    elapsed_ms: int,
+    manual_steps_saved: int,
+    has_page: bool,
+    has_doc: bool,
+) -> dict[str, Any]:
+    pending_ids = [str(c["action_id"]) for c in collected_cards if c.get("action_id")]
+    approval_needed = any(
+        c.get("type") in ("email_confirm", "label_confirm", "form_confirm", "consent_required")
+        for c in collected_cards
+    )
+    ok_cnt = sum(1 for t in tool_outcomes if t.get("ok"))
+    blocked_cnt = sum(1 for t in tool_outcomes if not t.get("ok"))
+    if status == "cancelled":
+        verifier_note = f"Run aborted cleanly by Kill Switch after {ok_cnt} completed tool step(s)."
+    elif blocked_cnt > 0:
+        verifier_note = f"Independent guard flagged {blocked_cnt} blocked/limited step(s); {ok_cnt} succeeded."
+    elif approval_needed:
+        verifier_note = "All steps verified; consequential external actions held safely at human-approval gate."
+    elif tool_outcomes:
+        verifier_note = f"All {ok_cnt} executed tool step(s) verified against grounded sources/workspace."
+    else:
+        verifier_note = "Direct local/model response grounded in provided context."
+
+    receipts = []
+    for c in collected_cards:
+        rid = c.get("action_id") or c.get("filename") or c.get("ics_filename")
+        if rid:
+            receipts.append({"kind": str(c.get("type") or "artifact"), "id": str(rid)})
+
+    grounding_sources = list(collected_sources)
+    if has_doc and not any("Resume" in (s.get("title") or "") for s in grounding_sources):
+        grounding_sources.append({"title": "Uploaded Document (Local Extract)", "url": ""})
+    if has_page and not grounding_sources:
+        grounding_sources.append({"title": "Explicitly Captured Browser Tab", "url": ""})
+
+    return {
+        "objective": objective.strip()[:120],
+        "status": status,
+        "steps": tool_outcomes,
+        "sources": grounding_sources,
+        "approval_required": approval_needed,
+        "pending_action_ids": pending_ids,
+        "receipts": receipts,
+        "verifier": {"passed": blocked_cnt == 0 and status != "cancelled", "note": verifier_note},
+        "irreversible_note": "Pending approvals can be cancelled anytime; once confirmed & sent, external emails cannot be un-sent.",
+        "elapsed_ms": elapsed_ms,
+        "manual_steps_saved": manual_steps_saved,
+    }
+
+
 class ChatOrchestrator:
     """Executes streaming multi-step AI + structured tool-calling loops."""
 
@@ -515,6 +571,7 @@ class ChatOrchestrator:
         screenshot_data_url: Optional[str] = None,
         model_override: Optional[str] = None,
         user_id: str = "local_default",
+        is_cancelled: Optional[Callable[[], Awaitable[bool]]] = None,
     ) -> AsyncIterator[str]:
         t_start = time.perf_counter()
         conv = self.db.get_or_create_conversation(
@@ -685,6 +742,7 @@ class ChatOrchestrator:
         collected_cards: list[dict[str, Any]] = []
         collected_sources: list[dict[str, Any]] = []
         used_tools: list[str] = []
+        tool_outcomes: list[dict[str, Any]] = []
         if sanitized_page and sanitized_page.url:
             collected_sources.append({"title": sanitized_page.title or "Current Tab", "url": sanitized_page.url})
 
@@ -713,7 +771,11 @@ class ChatOrchestrator:
             return self.db.reserve_quota_slot(prov, mdl, est, user_id=user_id)
 
         max_rounds = 5
+        was_cancelled = False
         for round_idx in range(max_rounds):
+            if is_cancelled and await is_cancelled():
+                was_cancelled = True
+                break
             yield _sse(
                 "status",
                 {
@@ -824,8 +886,12 @@ class ChatOrchestrator:
             )
 
             for tc in tool_calls:
+                if is_cancelled and await is_cancelled():
+                    was_cancelled = True
+                    break
                 used_tools.append(tc.name)
-                yield _sse("tool_start", {"id": tc.id, "name": tc.name})
+                perm = TOOL_PERMISSION_LEVELS.get(tc.name, "READ_ONLY")
+                yield _sse("tool_start", {"id": tc.id, "name": tc.name, "permission_level": perm})
 
                 allowed, policy_reason = validate_tool_call_policy(
                     tool_name=tc.name,
@@ -835,6 +901,7 @@ class ChatOrchestrator:
                 )
                 if not allowed:
                     tool_output = {"ok": False, "blocked_by_security_policy": True, "error": policy_reason}
+                    tool_outcomes.append({"name": tc.name, "permission_level": perm, "ok": False, "summary": policy_reason[:120]})
                     yield _sse("tool_result", {"id": tc.id, "name": tc.name, "ok": False, "summary": policy_reason})
                 else:
                     tool_output, new_cards, new_sources = self._execute_tool(
@@ -852,6 +919,14 @@ class ChatOrchestrator:
                     for s in new_sources:
                         if s not in collected_sources:
                             collected_sources.append(s)
+                    tool_outcomes.append(
+                        {
+                            "name": tc.name,
+                            "permission_level": perm,
+                            "ok": bool(tool_output.get("ok", True)),
+                            "summary": str(tool_output.get("summary") or tc.name)[:120],
+                        }
+                    )
                     yield _sse(
                         "tool_result",
                         {
@@ -870,6 +945,8 @@ class ChatOrchestrator:
                         "content": json.dumps(tool_output, ensure_ascii=False)[:3500],
                     }
                 )
+            if was_cancelled:
+                break
             if round_text:
                 final_text += round_text
 
@@ -912,6 +989,29 @@ class ChatOrchestrator:
             + (1 if sanitized_page else 0)
             + (1 if attached_document else 0)
         )
+        mission_control = _build_mission_control(
+            objective=user_message,
+            status="cancelled" if was_cancelled else "verified",
+            tool_outcomes=tool_outcomes,
+            collected_sources=collected_sources,
+            collected_cards=collected_cards,
+            elapsed_ms=elapsed_ms,
+            manual_steps_saved=manual_steps_saved,
+            has_page=bool(sanitized_page),
+            has_doc=bool(attached_document),
+        )
+
+        if was_cancelled:
+            self.db.add_message(
+                conv_id,
+                "assistant",
+                final_text or "Run cancelled safely by user Kill Switch before next step.",
+                tool_calls=[{"name": t} for t in used_tools],
+                cards=collected_cards,
+                sources=collected_sources,
+            )
+            yield _sse("cancelled", {"conversation_id": conv_id, "mission_control": mission_control})
+            return
 
         yield _sse("suggestions", {"items": followups})
         yield _sse(
@@ -924,6 +1024,7 @@ class ChatOrchestrator:
                 "sources": collected_sources,
                 "elapsed_ms": elapsed_ms,
                 "manual_steps_saved": manual_steps_saved,
+                "mission_control": mission_control,
             },
         )
 

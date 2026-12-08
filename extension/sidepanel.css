@@ -1075,3 +1075,70 @@ html, body {
   flex-wrap: wrap;
   gap: 8px;
 }
+
+.stop-btn {
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(248, 113, 113, 0.55);
+  background: var(--red-soft);
+  color: var(--red);
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.stop-btn:hover {
+  background: rgba(248, 113, 113, 0.25);
+}
+
+.mc-card {
+  margin-top: 7px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: rgba(15, 23, 34, 0.72);
+  padding: 6px 9px;
+  font-size: 11px;
+}
+
+.mc-summary {
+  cursor: pointer;
+  color: var(--teal-bright);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  list-style: none;
+}
+
+.mc-summary::-webkit-details-marker {
+  display: none;
+}
+
+.mc-body {
+  margin-top: 7px;
+  padding-top: 7px;
+  border-top: 1px dashed var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  color: var(--text-muted);
+}
+
+.mc-row strong {
+  color: var(--text);
+}
+
+.mc-step {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 3px 6px;
+  border-radius: 6px;
+  background: var(--surface-2);
+}
+
+.mc-note {
+  font-size: 10px;
+  color: var(--amber);
+}

@@ -15,6 +15,8 @@ const state = {
   screenshotAttached: false,
   screenshotDataUrl: null,
   streaming: false,
+  abortController: null,
+  activePendingActionIds: [],
   pendingOriginPattern: null
 };
 
@@ -41,6 +43,7 @@ const el = {
   inpFileAttach: document.getElementById("inpFileAttach"),
   btnAttachDoc: document.getElementById("btnAttachDoc"),
   btnVoiceMic: document.getElementById("btnVoiceMic"),
+  btnStop: document.getElementById("btnStop"),
   btnSend: document.getElementById("btnSend"),
   btnCapabilities: document.getElementById("btnCapabilities"),
   btnHistory: document.getElementById("btnHistory"),
@@ -1047,6 +1050,61 @@ async function downloadProtectedExport(downloadPath, filename) {
   }
 }
 
+function renderMissionControlCard(parentEl, mc, cardsContainer) {
+  if (!parentEl || !mc) return;
+  const det = document.createElement("details");
+  det.className = "mc-card";
+  const stepsCnt = (mc.steps || []).length;
+  const recCnt = (mc.receipts || []).length;
+  const secStr = typeof mc.elapsed_ms === "number" ? ` · ${(mc.elapsed_ms / 1000).toFixed(2)}s` : "";
+  const statusTag = mc.status === "cancelled" ? "CANCELLED" : (mc.verifier?.passed ? "Verified" : "Guarded");
+
+  const summary = document.createElement("summary");
+  summary.className = "mc-summary";
+  summary.textContent = `🎛 Mission Control · ${statusTag} · ${stepsCnt} step(s) · ${recCnt} receipt(s)${secStr} · ${mc.manual_steps_saved || 0} saved ▾`;
+  det.appendChild(summary);
+
+  const body = document.createElement("div");
+  body.className = "mc-body";
+  const stepsHtml = (mc.steps || [])
+    .map(
+      (s) =>
+        `<div class="mc-step"><span>${s.ok ? "✓" : "!"} <strong>${escapeHtml(s.name)}</strong> — ${escapeHtml(s.summary)}</span><span class="pill ${s.permission_level === "CONSEQUENTIAL_MUTATION" ? "pill-demo" : "pill-muted"}">${escapeHtml(s.permission_level || "READ_ONLY")}</span></div>`
+    )
+    .join("");
+  const recHtml = (mc.receipts || [])
+    .map((r) => `<code>${escapeHtml(r.kind)}:${escapeHtml(r.id)}</code>`)
+    .join(" ");
+
+  body.innerHTML = `
+    <div class="mc-row"><strong>Objective:</strong> ${escapeHtml(mc.objective || "")}</div>
+    ${stepsHtml ? `<div class="mc-row"><strong>Execution Steps:</strong></div>${stepsHtml}` : ""}
+    <div class="mc-row"><strong>Integrity Review:</strong> ${escapeHtml(mc.verifier?.note || "")}</div>
+    <div class="mc-row"><strong>Approval Gate:</strong> ${mc.approval_required ? "Human approval required before external action" : "No irreversible external mutation"}</div>
+    ${recHtml ? `<div class="mc-row"><strong>Artifacts / IDs:</strong> ${recHtml}</div>` : ""}
+    <div class="mc-note">${escapeHtml(mc.irreversible_note || "")}</div>
+  `;
+
+  if ((mc.pending_action_ids || []).length > 0) {
+    const cancelBtn = document.createElement("button");
+    cancelBtn.className = "btn-ghost-sm";
+    cancelBtn.style.alignSelf = "flex-start";
+    cancelBtn.textContent = `Cancel Pending Approval (${mc.pending_action_ids.length})`;
+    cancelBtn.addEventListener("click", async () => {
+      cancelBtn.disabled = true;
+      for (const aid of mc.pending_action_ids) {
+        await apiFetch(`/api/v1/actions/${aid}/cancel`, { method: "POST" }).catch(() => {});
+      }
+      cancelBtn.textContent = "Pending Actions Cancelled";
+      cardsContainer?.querySelectorAll(".card-actions").forEach((elA) => elA.classList.add("hidden"));
+    });
+    body.appendChild(cancelBtn);
+  }
+
+  det.appendChild(body);
+  parentEl.appendChild(det);
+}
+
 // Streaming Send Flow
 async function sendMessage(overrideText = null) {
   if (state.streaming) return;
@@ -1061,7 +1119,11 @@ async function sendMessage(overrideText = null) {
   appendUserMessage(text);
   const turn = createAssistantTurnContainer();
   state.streaming = true;
+  state.abortController = new AbortController();
+  state.activePendingActionIds = [];
   el.btnSend.disabled = true;
+  el.btnSend.classList.add("hidden");
+  el.btnStop?.classList.remove("hidden");
 
   let accumulatedText = "";
   try {
@@ -1079,7 +1141,8 @@ async function sendMessage(overrideText = null) {
     const resp = await apiFetch("/api/v1/chat/stream", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload)
+      body: JSON.stringify(payload),
+      signal: state.abortController.signal
     });
 
     if (!resp.ok || !resp.body) {
@@ -1132,7 +1195,11 @@ async function sendMessage(overrideText = null) {
           turn.contentDiv.innerHTML = formatMarkdown(accumulatedText);
           scrollToBottom();
         } else if (eventName === "card") {
+          if (data.action_id) state.activePendingActionIds.push(data.action_id);
           renderActionCard(turn.cardsContainer, data);
+        } else if (eventName === "cancelled") {
+          addOrUpdateStepPill(turn.progressStrip, "thinking", "⏹ Cancelled cleanly", "running");
+          if (data.mission_control) renderMissionControlCard(turn.contentDiv.parentElement, data.mission_control, turn.cardsContainer);
         } else if (eventName === "suggestions") {
           renderSuggestions(data.items || []);
         } else if (eventName === "error") {
@@ -1151,7 +1218,9 @@ async function sendMessage(overrideText = null) {
         } else if (eventName === "done") {
           const secLabel = typeof data.elapsed_ms === "number" ? ` · ${(data.elapsed_ms / 1000).toFixed(2)}s` : "";
           addOrUpdateStepPill(turn.progressStrip, "thinking", `✓ ${data.model_used || "Done"}${secLabel}`, "done");
-          if (data.stage !== "fast_path" && ((data.used_tools && data.used_tools.length > 0) || (data.manual_steps_saved || 0) > 1)) {
+          if (data.mission_control && (data.stage !== "fast_path" || (data.mission_control.steps || []).length > 0)) {
+            renderMissionControlCard(turn.contentDiv.parentElement, data.mission_control, turn.cardsContainer);
+          } else if (data.stage !== "fast_path" && ((data.used_tools && data.used_tools.length > 0) || (data.manual_steps_saved || 0) > 1)) {
             const tBar = document.createElement("div");
             tBar.className = "turn-telemetry";
             const toolsCnt = (data.used_tools || []).length;
@@ -1183,17 +1252,37 @@ async function sendMessage(overrideText = null) {
       }
     }
   } catch (err) {
-    turn.contentDiv.innerHTML = `<p style="color:var(--red);"><strong>Connection / Request Error:</strong> ${escapeHtml(err.message)}</p>`;
+    if (err.name === "AbortError") {
+      addOrUpdateStepPill(turn.progressStrip, "thinking", "⏹ Stopped by user Kill Switch", "running");
+      if (!accumulatedText.trim()) {
+        turn.contentDiv.innerHTML = "<p class='muted'>Stopped mid-run. Any pending approval cards can be cancelled; already-confirmed external sends cannot be undone.</p>";
+      }
+    } else {
+      turn.contentDiv.innerHTML = `<p style="color:var(--red);"><strong>Connection / Request Error:</strong> ${escapeHtml(err.message)}</p>`;
+    }
   } finally {
     state.streaming = false;
+    state.abortController = null;
     state.attachedDocument = null;
     state.screenshotAttached = false;
     state.screenshotDataUrl = null;
     renderAttachmentChips();
     el.btnSend.disabled = false;
+    el.btnSend.classList.remove("hidden");
+    el.btnStop?.classList.add("hidden");
     scrollToBottom();
   }
 }
+
+el.btnStop?.addEventListener("click", async () => {
+  if (state.abortController) {
+    state.abortController.abort();
+  }
+  const toCancel = [...(state.activePendingActionIds || [])];
+  for (const aid of toCancel) {
+    await apiFetch(`/api/v1/actions/${aid}/cancel`, { method: "POST" }).catch(() => {});
+  }
+});
 
 // History & Settings Drawers
 async function openHistoryDrawer() {

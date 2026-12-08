@@ -1097,11 +1097,77 @@ def test_autonomous_goal_telemetry_and_network_recovery(client, auth_headers):
     assert done_payload["manual_steps_saved"] >= 10
     assert email_action_id is not None
 
+    mc = done_payload["mission_control"]
+    assert mc["status"] == "verified"
+    assert mc["approval_required"] is True
+    assert email_action_id in mc["pending_action_ids"]
+    assert len(mc["steps"]) == 6
+    assert mc["verifier"]["passed"] is True
+    assert "cannot be un-sent" in mc["irreversible_note"].lower()
+
     # Clean up added task row so local planner tests remain pristine
     with db.connect() as conn:
         conn.execute("DELETE FROM tasks WHERE title LIKE 'Finale Systems Testing Drill%'")
 
-    # 2. Recoverable error event carries fallback_model suggestion cleanly
+    # 2. Genuine Kill Switch cancellation aborts multi-round loop cleanly between steps
+    cancel_calls = {"n": 0}
+
+    class _TwoRoundCancelProvider(AIProvider):
+        def __init__(self):
+            self.round = 0
+
+        def capabilities(self):
+            return ProviderCapabilities(
+                provider_name="scripted-mock",
+                default_model="openai/gpt-oss-120b",
+                fallback_model="qwen/qwen3.8-27b",
+                supports_streaming=True,
+                supports_tool_calling=True,
+                supports_vision=False,
+                configured=True,
+            )
+
+        async def list_models(self):
+            return []
+
+        async def stream_chat(self, *_args, **_kwargs):
+            self.round += 1
+            if self.round == 1:
+                yield AIStreamEvent(
+                    kind="done",
+                    tool_calls=[ToolCall(id="kc_1", name="memory_search", arguments_json=json.dumps({"query": "skills"}))],
+                    model_used="openai/gpt-oss-120b",
+                    finish_reason="tool_calls",
+                )
+                return
+            yield AIStreamEvent(kind="delta", text="Should not execute round 2 after Kill Switch.")
+            yield AIStreamEvent(kind="done", model_used="openai/gpt-oss-120b", finish_reason="stop")
+
+    cancel_provider = _TwoRoundCancelProvider()
+    cancel_orch = ChatOrchestrator(settings, db, cancel_provider, GmailService(settings, db))
+
+    async def _is_cancelled():
+        cancel_calls["n"] += 1
+        # Trigger Kill Switch right after round 1 tool execution completes
+        return cancel_calls["n"] >= 3
+
+    async def _run_cancel():
+        return [
+            ev
+            async for ev in cancel_orch.stream_turn(
+                conversation_id=None,
+                user_message="Search my memory then answer.",
+                is_cancelled=_is_cancelled,
+            )
+        ]
+
+    cancel_events = asyncio.run(_run_cancel())
+    assert cancel_provider.round == 1
+    cancel_blk = next(e for e in cancel_events if e.startswith("event: cancelled"))
+    cancel_payload = json.loads(cancel_blk.split("data:", 1)[1].strip())
+    assert cancel_payload["mission_control"]["status"] == "cancelled"
+
+    # 3. Recoverable error event carries fallback_model suggestion cleanly
     class FailingProvider(AIProvider):
         def capabilities(self):
             return ProviderCapabilities(

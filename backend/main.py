@@ -459,7 +459,11 @@ def delete_conversation(conversation_id: str, user: AuthenticatedUser = Depends(
 
 # --- Streaming Chat & Tool Orchestration ---
 @app.post("/api/v1/chat/stream")
-async def chat_stream(body: ChatStreamRequest, user: AuthenticatedUser = Depends(require_auth)) -> StreamingResponse:
+async def chat_stream(
+    request: Request,
+    body: ChatStreamRequest,
+    user: AuthenticatedUser = Depends(require_auth),
+) -> StreamingResponse:
     _enforce_rate_limit(f"chat:{user.user_id}", max_requests=30, window_seconds=60.0)
     generator = orchestrator.stream_turn(
         conversation_id=body.conversation_id,
@@ -471,6 +475,7 @@ async def chat_stream(body: ChatStreamRequest, user: AuthenticatedUser = Depends
         screenshot_data_url=body.screenshot_data_url,
         model_override=body.model_override,
         user_id=user.user_id,
+        is_cancelled=request.is_disconnected,
     )
     return StreamingResponse(
         generator,

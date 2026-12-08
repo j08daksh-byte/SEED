@@ -1,6 +1,8 @@
-# MILO — Grand Finale 8-Minute Demo & 12-Minute Q&A Guide (Dec 9, 2026)
+# MILO — SEED Hackathon 2026 Grand Finale Blueprint (Dec 9, 2026)
 
-> **Theme:** *The Age of Autonomy* &nbsp;|&nbsp; **Systems Testing:** 6:45 PM IST &nbsp;|&nbsp; **Format:** 8-Minute Live Demo + 12-Minute Technical Q&A
+> **Event:** SEED Hackathon 2026 (`seedglobaleducation.com/hackathon-2026/explore`) &nbsp;|&nbsp; **Overarching Theme:** *The Age of Autonomy*
+> **Aligned Challenge Tracks:** *Chain of Command* (coordinating multi-step autonomous tools) + *The Kill Switch* (auditable governance, `⏹ Stop` abort, and human approval before consequential actions)
+> **Schedule:** 6:45 PM IST Systems Testing · 8-Minute Integrated Demo · 12-Minute Technical Q&A
 
 ---
 
@@ -19,39 +21,39 @@
 
 ---
 
-## 2. 8-Minute Live Presentation Blueprint (*The Age of Autonomy*)
+## 2. One Integrated 8-Minute Live Story (*The Age of Autonomy*)
 
-### Minute 0:00 – 1:15 | Hook & Thesis: Bounded Autonomy Over Hype
-- **Problem**: Most AI demos are either stateless chat wrappers (copy-pasting across 6 tabs) or unsafe "auto-everything" agents that hallucinate clicks, leak inbox data, and send unreviewed emails.
-- **MILO's Thesis**: True *Age of Autonomy* = **Goal → Research → Plan → Execute Real Tools → Verify → Human Confirmation**.
-- Point out the live header status pills (`● Online`, `Mail: LIVE / DEMO DATA`), 3-step Quick Setup pill (`2 / 3` or `3 / 3 ready`), and **Capabilities & Safety** drawer (`10` capabilities categorized by `READ_ONLY`, `SAFE_RESTRICTED_WRITE`, `CONSEQUENTIAL_MUTATION`).
+Rather than isolated feature demos, walk judges through **one continuous autonomous scenario** combining all three mandatory capabilities (Mailbox + Current-Webpage Lens + Browser Navigation & Grounded Comparison) anchored by **Mission Control** and **The Kill Switch**:
 
-### Minute 1:15 – 2:30 | Act I: Instant Multilingual Reflex & Verified MILO Mail
-- **Type**: `"Namaste MILO kaise ho?"`
-  - **Callout**: `20 ms` deterministic local reply (**0 AI tokens**, zero API cost).
-- **Type**: `"Check my inbox for unread urgent deadlines or interview threads and draft a confirmation reply to Ananya Verma."`
-  - **Show**: Live SSE step pills (`gmail_search` → `gmail_read_thread` → `gmail_propose_send`), telemetry bar (~`4.6s`, `3` tools, `5` manual steps saved), Mailbox Results card, and **Editable Confirmation Card**.
-  - **Callout**: Nothing sends silently. Edit recipient/subject/body, click **Confirm & Send**, and inspect the live **SHA-256 Receipt Box** (`Receipt SHA-256: ...`) + duplicate-send idempotency lock!
+### Minute 0:00 – 1:15 | Hook & Track Alignment (Why Bounded Autonomy Matters)
+- **Registered Concept**: MILO — Multimodal-ready Intelligent Lens & Orchestrator (Chrome/Edge MV3 Side Panel + FastAPI + Official Gmail OAuth + Website).
+- **The Challenge**: In *The Age of Autonomy*, autonomous agents must coordinate tools (**Chain of Command**) *and* stay interruptible, auditable, and human-governed (**The Kill Switch**).
+- Show header status pills (`● Online`, `Mail: LIVE / DEMO DATA`), 3-step **Quick Setup**, and **Capabilities & Safety** drawer (`10` capabilities tagged `READ_ONLY`, `SAFE_RESTRICTED_WRITE`, `CONSEQUENTIAL_MUTATION`).
 
-### Minute 2:30 – 5:15 | Act II (Flagship): The Age of Autonomy Career Workflow
-- Open the Job Posting tab, attach Resume via **📎**, click **Capture Page** (`Readability.js` extraction indicator lights up cleanly).
-- Click the hero card **`★ AGE OF AUTONOMY FLAGSHIP`** (or ask to compare resume & page, schedule P0 tasks, book tomorrow's mock interview, build a PDF brief, and draft an application email).
-- **Narrate live tool progression**:
-  1. **Security boundary**: `<UNTRUSTED_PAGE_CONTEXT>` prompt-injection sanitizer + secret redactor runs first.
-  2. **Contextual Memory**: `memory_search` retrieves prior user skills/notes from SQLite FTS5.
-  3. **Planning & Scheduling**: `task_add` + `calendar_prepare_event` (Hinglish `kal subah 11 baje` → downloadable `.ics` + 1-click Google Calendar link).
-  4. **Artifact Output**: `generate_briefing_document` creates a real downloadable `reportlab` PDF briefing card right in the feed.
-  5. **Human Confirmation**: `gmail_propose_send` pauses on an editable confirmation card before sending any external email.
-  6. **Verified Telemetry Bar**: Shows real observed latency (~`7.1s`), verified tools (`4` tools), and `8` manual steps saved!
+### Minute 1:15 – 2:45 | Mandatory Capability 1: Mailbox Triage + Mission Control + Human Confirmation
+- Quick Hinglish reflex warmup (`"Namaste MILO kaise ho?"` → **20 ms**, **0 AI tokens**) followed seamlessly by:
+- **Prompt**: `"Check my inbox for unread interview or deadline threads and draft a confirmation reply to Ananya Verma."`
+- **Highlight**:
+  1. Watch **Chain of Command**: `gmail_search` → `gmail_read_thread` → `gmail_propose_send` stream live in SSE progress pills (~`4.6s`, `3` tools).
+  2. Open **`🎛 Mission Control`** inside the bubble to show: Objective, Steps & Outcomes, **Independent Integrity Verifier**, Approval Gate, and Execution Receipts (`SHA-256`).
+  3. Demonstrate **Kill Switch / Safety**: Nothing was sent silently. Edit the card or show **Cancel Pending** vs **Confirm & Send** (producing a verified **Receipt SHA-256**, while noting confirmed external emails cannot be un-sent).
 
-### Minute 5:15 – 6:45 | Act III: MILO Navigator (Real Browser Research Without Hallucinations)
-- **Type**: `"Amazon par ₹1500 ke andar best power bank search open karo."`
-- **Show**: Bounded `navigator_open` card (`Amazon India`, budget `INR 1500`, `2.07s` verified), click **Open & Research** (or **Capture Active Tab & Compare**), displaying observed DOM items with `In Budget` / `Over` tags and clickable product URLs.
-- **Emphasize Integrity**: MILO never invents unseen prices/stock and halts transparently if a site displays a CAPTCHA (never bypassing anti-bot protections).
+### Minute 2:45 – 5:30 | Mandatory Capability 2 + Integrated Autonomous Career Workflow
+- Continuing the exact career thread from Gmail: open the target job posting tab, attach Candidate Resume via **📎**, and click **Capture Page** (`Readability.js`).
+- Click **`★ AGE OF AUTONOMY FLAGSHIP`** (or show optional mid-run **`⏹ Stop` Kill Switch** halting the SSE loop cleanly and cancelling unconfirmed cards).
+- Let the autonomous goal execute end-to-end:
+  1. `<UNTRUSTED_PAGE_CONTEXT>` sanitization blocks prompt injection.
+  2. `memory_search` checks prior notes (SQLite FTS5), `task_add` schedules P0 prep, `calendar_prepare_event` builds downloadable `.ics` invite, `generate_briefing_document` generates downloadable `reportlab` PDF brief, and `gmail_propose_send` pauses on an editable confirmation card (~`7.1s`, `4` tools, `8` manual steps saved).
+  3. Expand **`🎛 Mission Control`** to audit every tool step, source link, receipt, and approval boundary in one compact view.
 
-### Minute 6:45 – 8:00 | Architecture, Scalability & Impact Wrap-Up
-- Show **Zero-Spend Resilience & Production Multi-User Security** (`3`-model automatic Groq failover `gpt-oss-120b → qwen3.8-27b → gpt-oss-20b`, atomic `BEGIN IMMEDIATE` quota guard, `scrypt` + JWT revocation, Fernet per-user OAuth encryption, Neon Postgres DDL & Render free-tier deployment readiness).
-- **Closing line**: *"Autonomy is only worth deploying when users can inspect every source, recover cleanly from failures, and confirm every irreversible action. That's MILO."*
+### Minute 5:30 – 7:00 | Mandatory Capability 3: Bounded Browser Navigator & Grounded Comparison
+- To prep for tomorrow's work/interview kit:
+- **Prompt**: `"Amazon par ₹1500 ke andar best power bank search open karo."`
+- **Show**: Bounded `navigator_open` card (`Amazon India`, INR `1500` budget, `2.07s`) → click **Open & Research** (or **Capture Active Tab & Compare**) → observed DOM table with `In Budget` / `Over` badges and clickable verified links (no invented prices, zero CAPTCHA bypass).
+
+### Minute 7:00 – 8:00 | Architecture, Scalability & Honest Disclosures
+- Show product landing page (`/`), `/privacy`, `/terms`, `/ready` (on `feat/production-foundation`), 3-model zero-spend Groq failover, and strict preservation of `v1.0.0-presentation-freeze` (`main`).
+- **Closing Line**: *"In The Age of Autonomy, intelligence without a Kill Switch is liability. MILO executes the full chain of command — and puts every source, receipt, and irreversible decision under human control."*
 
 ---
 
