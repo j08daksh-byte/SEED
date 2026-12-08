@@ -15,8 +15,9 @@ from backend.ai.base import AIProvider, ToolCall
 from backend.config import Settings
 from backend.db import Database
 from backend.services.calendar_service import prepare_calendar_event
+from backend.services.call_deduplicator import ToolCallDeduplicator
 from backend.services.context_compactor import ContextCompactor
-from backend.services.contextual_memory import ContextualMemory
+from backend.services.contextual_memory import ContextualMemory, escape_retrieved_tags
 from backend.services.document_service import generate_briefing_document
 from backend.services.gmail_service import GmailAuthError, GmailService
 from backend.services.navigator_service import (
@@ -24,6 +25,7 @@ from backend.services.navigator_service import (
     build_grounded_comparison,
     parse_navigation_intent,
 )
+from backend.services.planner_service import add_task, build_daily_execution_plan
 from backend.services.prompt_guard import (
     sanitize_email_context,
     sanitize_page_context,
@@ -68,6 +70,8 @@ TOOL_PERMISSION_LEVELS: dict[str, str] = {
     "calendar_prepare_event": "SAFE_RESTRICTED_WRITE",
     "web_research_fetch": "READ_ONLY",
     "form_fill_assist": "CONSEQUENTIAL_MUTATION",
+    "task_add": "SAFE_RESTRICTED_WRITE",
+    "task_daily_plan": "READ_ONLY",
 }
 
 TOOLS_SCHEMA: list[dict[str, Any]] = [
@@ -351,6 +355,37 @@ TOOLS_SCHEMA: list[dict[str, Any]] = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "task_add",
+            "description": (
+                "Add a user task/todo with automatic EN/Hinglish priority (P0-P3) and deadline extraction "
+                "for daily execution planning."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "title": {"type": "string", "description": "Task description with optional priority/deadline"},
+                    "priority": {"type": "string", "enum": ["P0", "P1", "P2", "P3"]},
+                    "duration_minutes": {"type": "integer"},
+                    "blocker_note": {"type": "string", "description": "Optional blocker if task cannot start yet"},
+                },
+                "required": ["title"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "task_daily_plan",
+            "description": (
+                "Prioritize pending tasks by urgency/importance/readiness and build a realistic, conflict-free "
+                "daily execution schedule respecting scheduled calendar commitments."
+            ),
+            "parameters": {"type": "object", "properties": {}},
+        },
+    },
 ]
 
 
@@ -465,6 +500,7 @@ class ChatOrchestrator:
         self.ai = ai_provider
         self.gmail = gmail_service
         self.memory = memory or ContextualMemory(settings.db_path.parent / "milo_memory.db")
+        self.dedup = ToolCallDeduplicator(ttl_seconds=60.0)
 
     async def stream_turn(
         self,
@@ -589,6 +625,20 @@ class ChatOrchestrator:
             if form_fields:
                 form_hint = "\nObserved Non-Password Form Fields:\n" + json.dumps(form_fields[:15], ensure_ascii=False)
             current_user_content = f"{sanitized_page.wrapped_text}{form_hint}\n\nUSER REQUEST:\n{current_user_content}"
+        else:
+            # Privacy-safe automatic relevant memory retrieval (user_notes, documents, page_lens) without bloating context
+            mem_hits = self.memory.search(user_message, limit=2)
+            if mem_hits:
+                mem_lines = [
+                    f"- [{h.namespace}:{h.source_path}] {escape_retrieved_tags(sanitize_text(h.content[:350]))}"
+                    for h in mem_hits
+                ]
+                current_user_content = (
+                    "<RETRIEVED_CONTEXT note=\"Relevant local memory snippets; verify against current request\">\n"
+                    + "\n".join(mem_lines)
+                    + "\n</RETRIEVED_CONTEXT>\n\n"
+                    + current_user_content
+                )
         if screenshot_attached and not caps.supports_vision:
             current_user_content += (
                 "\n\n[SYSTEM NOTE: User attached a screenshot, but the current provider/model is text-only. "
@@ -796,6 +846,18 @@ class ChatOrchestrator:
         cards: list[dict[str, Any]] = []
         sources: list[dict[str, Any]] = []
 
+        # Deduplicate read-only idempotent tool lookups within short TTL (adapted from MILO CallDeduplicator)
+        dedup_tools = {"web_research_fetch", "memory_search", "task_daily_plan"}
+        dedup_key = (
+            self.dedup.make_key(tc.name, args, scope=str(gmail_status.get("email") or ""))
+            if tc.name in dedup_tools
+            else None
+        )
+        if dedup_key:
+            cached = self.dedup.get(dedup_key)
+            if cached is not None:
+                return {**cached, "from_dedup_cache": True}, cards, sources
+
         # Privacy consent gate for live Gmail content sent to external AI
         mail_tools = {
             "gmail_search",
@@ -831,6 +893,18 @@ class ChatOrchestrator:
                 cards,
                 sources,
             )
+
+        # Deduplicate read-only idempotent tool lookups within short TTL (adapted from MILO CallDeduplicator)
+        dedup_tools = {"web_research_fetch", "memory_search", "task_daily_plan"}
+        dedup_key = (
+            self.dedup.make_key(tc.name, args, scope=str(gmail_status.get("email") or ""))
+            if tc.name in dedup_tools
+            else None
+        )
+        if dedup_key:
+            cached = self.dedup.get(dedup_key)
+            if cached is not None:
+                return {**cached, "from_dedup_cache": True}, cards, sources
 
         try:
             if tc.name == "gmail_search":
@@ -1176,8 +1250,42 @@ class ChatOrchestrator:
                 cleaned = html.unescape(re.sub(r"<[^>]+>", " ", cleaned))
                 compacted = ContextCompactor().compact_prompt(sanitize_text(cleaned), max_chars=5500)
                 sources.append({"title": host, "url": url})
+                res_obj = {"ok": True, "url": url, "excerpt": compacted, "summary": f"Fetched {host}"}
+                if dedup_key:
+                    self.dedup.put(dedup_key, res_obj)
                 return (
-                    {"ok": True, "url": url, "excerpt": compacted, "summary": f"Fetched {host}"},
+                    res_obj,
+                    cards,
+                    sources,
+                )
+
+            if tc.name == "task_add":
+                created = add_task(
+                    db=self.db,
+                    raw_text=str(args.get("title") or ""),
+                    priority=args.get("priority"),
+                    duration_minutes=args.get("duration_minutes"),
+                    blocker_note=args.get("blocker_note"),
+                )
+                return (
+                    {
+                        "ok": True,
+                        "task": created,
+                        "summary": f"Added {created['priority']} task: {created['title'][:50]}",
+                    },
+                    cards,
+                    sources,
+                )
+
+            if tc.name == "task_daily_plan":
+                plan = build_daily_execution_plan(db=self.db)
+                cards.append({"type": "daily_plan", **plan})
+                return (
+                    {
+                        "ok": True,
+                        **plan,
+                        "summary": f"Planned {len(plan['scheduled_blocks'])} task(s) for {plan['date']}",
+                    },
                     cards,
                     sources,
                 )

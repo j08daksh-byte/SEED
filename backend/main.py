@@ -23,6 +23,7 @@ from backend.services.document_service import EXPORTS_DIR, extract_uploaded_docu
 from backend.services.gmail_service import GmailAuthError, GmailService
 from backend.services.navigator_service import build_grounded_comparison, parse_navigation_intent
 from backend.services.orchestrator import ChatOrchestrator
+from backend.services.planner_service import build_daily_execution_plan, complete_task
 
 db = Database(settings.db_path)
 ai_provider = get_ai_provider(settings)
@@ -521,6 +522,20 @@ def download_export(filename: str) -> FileResponse:
     if not target.is_file():
         raise HTTPException(status_code=404, detail="Exported file not found.")
     return FileResponse(path=str(target), filename=safe_name)
+
+
+# --- Tasks & Daily Execution Plan ---
+@app.get("/api/v1/tasks/plan", dependencies=[Depends(require_auth)])
+def get_daily_plan_endpoint() -> dict[str, Any]:
+    return build_daily_execution_plan(db)
+
+
+@app.post("/api/v1/tasks/{task_id}/complete", dependencies=[Depends(require_auth)])
+def complete_task_endpoint(task_id: str) -> dict[str, Any]:
+    ok = complete_task(db, task_id)
+    if not ok:
+        raise HTTPException(status_code=404, detail="Task not found")
+    return {"completed": True, "task_id": task_id}
 
 
 # --- Contextual Memory ---

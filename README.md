@@ -43,6 +43,7 @@ Follow [docs/GOOGLE_CLOUD_SETUP.md](docs/GOOGLE_CLOUD_SETUP.md) to add your Goog
 - [Live Demo Script](docs/DEMO_SCRIPT.md)
 - [Build Tracker](docs/BUILD_TRACKER.md)
 - [Reuse & Attribution Manifest](docs/REUSE_MANIFEST.md)
+- [Original MILO Integration Matrix](docs/MILO_INTEGRATION_MATRIX.md)
 
 ### Side Panel Previews
 | Home & Quick Actions | LinkedIn Lens + Email Confirmation |

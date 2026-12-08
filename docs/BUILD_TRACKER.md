@@ -9,6 +9,7 @@
 | M5 | MILO Navigator + Combined Multi-Step Workflows + Demo Mode | Done | Bounded `Open & Research` workflow, CAPTCHA non-bypass guard, Hinglish budget comparison (`In Budget` / `Over`), LinkedIn Lens → Email Confirm |
 | M6 | Packaging, Docs & Real Extension Screenshots | Done | `start_milo.bat`, `README.md`, `ARCHITECTURE.md`, `GOOGLE_CLOUD_SETUP.md`, `DEMO_SCRIPT.md`, genuine Edge MV3 screenshots |
 | M7 | Maximum Capability Expansion (PDF/CSV, Reports, Calendar, Form Assist, Voice, Memory) | Done | Verified `pypdf` extraction, `reportlab` PDF export, Hinglish `.ics` + Google Cal, FTS5 memory, secret redactor, and form assist |
+| M8 | Original MILO Intelligence & Autonomy Integration (Matrix, Daily Planner, Dedup, Auto-Memory) | Done | Created [MILO_INTEGRATION_MATRIX.md](MILO_INTEGRATION_MATRIX.md); verified multi-step tool loop, Hinglish P0–P3 daily schedule, `ToolCallDeduplicator`, and auto FTS5 retrieval |
 
 ## Remaining Blocker / Founder Action Required
 - **Live Gmail API OAuth Verification**: `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` (or `backend/data/credentials.json`) are not yet provided in this workspace. Add test mailbox OAuth credentials per [GOOGLE_CLOUD_SETUP.md](GOOGLE_CLOUD_SETUP.md), connect via **Settings → Connect Gmail**, grant mailbox AI consent, and run a controlled live read/draft/send test on your authorized test Gmail account.

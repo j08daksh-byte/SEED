@@ -116,6 +116,18 @@ class Database:
                     ics_filename TEXT,
                     created_at TEXT NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS tasks (
+                    id TEXT PRIMARY KEY,
+                    title TEXT NOT NULL,
+                    priority TEXT NOT NULL DEFAULT 'P1',
+                    deadline_iso TEXT,
+                    duration_minutes INTEGER NOT NULL DEFAULT 45,
+                    status TEXT NOT NULL DEFAULT 'pending',
+                    blocker_note TEXT,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
                 """
             )
             # Safe schema migration for existing dev SQLite databases

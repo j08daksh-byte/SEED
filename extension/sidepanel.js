@@ -856,6 +856,38 @@ function renderActionCard(container, card) {
       resEl.textContent = "Cancelled — page form untouched.";
       resEl.classList.remove("hidden");
     });
+  } else if (card.type === "daily_plan") {
+    const blocks = card.scheduled_blocks || [];
+    div.innerHTML = `
+      <div class="card-head">
+        <span class="card-title">Daily Execution Plan (${escapeHtml(card.date || "")})</span>
+        <span class="card-badge">${blocks.length} Scheduled</span>
+      </div>
+      <div class="plan-rows" style="display:flex;flex-direction:column;gap:6px;"></div>
+    `;
+    const rows = div.querySelector(".plan-rows");
+    if (blocks.length === 0) {
+      rows.innerHTML = "<div class='muted'>No pending tasks scheduled yet. Ask MILO to add tasks with priorities or deadlines.</div>";
+    } else {
+      blocks.forEach((b) => {
+        const row = document.createElement("div");
+        row.className = "email-row";
+        row.innerHTML = `
+          <div class="card-head">
+            <span class="email-row-sub">${escapeHtml(b.start_time)}–${escapeHtml(b.end_time)} · ${escapeHtml(b.title)}</span>
+            <span class="card-badge">${escapeHtml(b.priority)} (${escapeHtml(b.score)})</span>
+          </div>
+          <div class="card-actions"><button class="btn-ghost-sm btn-done-task">Mark Done</button></div>
+        `;
+        const btnDone = row.querySelector(".btn-done-task");
+        btnDone.addEventListener("click", async () => {
+          btnDone.disabled = true;
+          await apiFetch(`/api/v1/tasks/${encodeURIComponent(b.task_id)}/complete`, { method: "POST" });
+          btnDone.textContent = "✓ Completed";
+        });
+        rows.appendChild(row);
+      });
+    }
   }
 
   container.appendChild(div);

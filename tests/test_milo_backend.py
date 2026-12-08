@@ -427,9 +427,122 @@ def test_p0_action_binding_expiry_email_guard_and_quota(client, auth_headers):
     assert len(thread_after["messages"]) >= 2
 
     # 5. Quota budget enforcement
-    within, _ = db.check_quota_budget("test_provider_cap", max_rpm=1, max_rpd=10, max_tpd=1000)
+    import uuid
+    cap_provider = f"test_provider_cap_{uuid.uuid4().hex[:8]}"
+    within, _ = db.check_quota_budget(cap_provider, max_rpm=1, max_rpd=10, max_tpd=1000)
     assert within is True
-    db.record_quota_usage("test_provider_cap", "openai/gpt-oss-120b", 250)
-    within_after, _ = db.check_quota_budget("test_provider_cap", max_rpm=1, max_rpd=10, max_tpd=1000)
+    db.record_quota_usage(cap_provider, "openai/gpt-oss-120b", 250)
+    within_after, _ = db.check_quota_budget(cap_provider, max_rpm=1, max_rpd=10, max_tpd=1000)
     assert within_after is False
+
+
+def test_autonomy_multi_step_planner_dedup_memory_and_failure_reporting(client, auth_headers):
+    import asyncio
+    from backend.ai.base import AIProvider, AIStreamEvent, ProviderCapabilities, ToolCall
+    from backend.services.call_deduplicator import ToolCallDeduplicator
+    from backend.services.gmail_service import GmailService
+    from backend.services.orchestrator import ChatOrchestrator
+    from backend.services.planner_service import add_task, build_daily_execution_plan, complete_task
+
+    # 1. Task prioritization (EN/Hinglish) + conflict-free daily execution plan
+    t_low = add_task(db, "Organize old bookmarks P3 30 mins")
+    t_high = add_task(db, "NovaStack interview prep P0 45 mins kal subah 10 baje")
+    t_blocked = add_task(db, "Deploy production OAuth", blocker_note="Awaiting Google Cloud client secret")
+    plan = build_daily_execution_plan(db)
+    assert plan["pending_count"] >= 3
+    scheduled_ids = [b["task_id"] for b in plan["scheduled_blocks"]]
+    assert t_high["id"] in scheduled_ids
+    assert t_low["id"] in scheduled_ids
+    # P0 high-urgency task must score higher and be scheduled before P3 low task
+    assert scheduled_ids.index(t_high["id"]) < scheduled_ids.index(t_low["id"])
+    assert any(u["id"] == t_blocked["id"] for u in plan["unscheduled"])
+    assert complete_task(db, t_low["id"]) is True
+    assert client.post(f"/api/v1/tasks/{t_high['id']}/complete", headers=auth_headers).status_code == 200
+
+    # 2. ToolCallDeduplicator prevents redundant lookups within TTL
+    dedup = ToolCallDeduplicator(ttl_seconds=30.0)
+    k = dedup.make_key("web_research_fetch", {"url": "https://docs.python.org/3/"})
+    assert dedup.get(k) is None
+    dedup.put(k, {"ok": True, "excerpt": "Python docs"})
+    assert dedup.get(k)["excerpt"] == "Python docs"
+
+    # 3. Synthetic multi-step autonomous orchestrator loop (tool results drive next step)
+    class ScriptedMockProvider(AIProvider):
+        def __init__(self):
+            self.turn = 0
+            self.observed_messages = []
+
+        def capabilities(self):
+            return ProviderCapabilities(
+                provider_name="scripted-mock",
+                default_model="mock-zero-spend",
+                fallback_model=None,
+                supports_streaming=True,
+                supports_tool_calling=True,
+                supports_vision=False,
+                configured=True,
+            )
+
+        async def list_models(self):
+            return [{"id": "mock-zero-spend"}]
+
+        async def stream_chat(self, messages, tools=None, model=None, temperature=0.35, max_tokens=1800):
+            self.turn += 1
+            self.observed_messages.append(messages)
+            if self.turn == 1:
+                # Step 1: Call task_add + generate_briefing_document + web_research_fetch (unapproved domain -> truthful failure)
+                yield AIStreamEvent(
+                    kind="done",
+                    tool_calls=[
+                        ToolCall("c1", "task_add", '{"title": "Revise FastAPI SSE notes P0 30 mins"}'),
+                        ToolCall("c2", "generate_briefing_document", '{"title": "NovaStack Prep Plan", "content_markdown": "## Focus\\n- FastAPI SSE\\n- Chrome MV3", "format": "pdf"}'),
+                        ToolCall("c3", "web_research_fetch", '{"url": "https://unapproved-evil.example/secret"}'),
+                    ],
+                    model_used="mock-zero-spend",
+                )
+            elif self.turn == 2:
+                # Verify tool outputs fed back into step 2!
+                tool_msgs = [m["content"] for m in messages if m.get("role") == "tool"]
+                assert any("novastack_prep_plan" in t.lower() for t in tool_msgs)
+                assert any("Blocked:" in t for t in tool_msgs)
+                # Step 2: Propose editable email confirmation based on generated prep plan
+                yield AIStreamEvent(
+                    kind="done",
+                    tool_calls=[
+                        ToolCall(
+                            "c4",
+                            "gmail_propose_send",
+                            '{"to": "careers@novastack-demo.test", "subject": "Application: AI Intern", "body": "Hi Team, attached my prep summary."}',
+                        )
+                    ],
+                    model_used="mock-zero-spend",
+                )
+            else:
+                yield AIStreamEvent(
+                    kind="delta",
+                    text="Done! Added your P0 prep task, generated the PDF report, flagged the blocked domain truthfully, and prepared your editable email confirmation card.",
+                    model_used="mock-zero-spend",
+                )
+                yield AIStreamEvent(kind="done", model_used="mock-zero-spend")
+
+    mock_ai = ScriptedMockProvider()
+    orch = ChatOrchestrator(settings, db, mock_ai, GmailService(settings, db))
+    orch.memory.upsert("user_notes", "alex_skills", "Skills: Python, FastAPI, Chrome MV3, SQLite FTS5, token=gsk_secret1234567890abcdefgh")
+
+    async def run_turn():
+        chunks = []
+        async for ev in orch.stream_turn(
+            conversation_id=None,
+            user_message="Bhai NovaStack interview ke liye mera task add karo, FastAPI prep PDF banao, unapproved site check karo aur application email ready karo.",
+            language_pref="hinglish",
+        ):
+            chunks.append(ev)
+        return "".join(chunks)
+
+    sse_out = asyncio.run(run_turn())
+    assert "document_ready" in sse_out
+    assert "email_confirm" in sse_out
+    assert "Unapproved research domain" in sse_out
+    assert "gsk_secret" not in str(mock_ai.observed_messages)
+    assert "RETRIEVED_CONTEXT" in str(mock_ai.observed_messages[0])
 

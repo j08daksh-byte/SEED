@@ -69,6 +69,13 @@ def get_capability_catalog(
                 "permission_level": "SAFE_RESTRICTED_WRITE",
             },
             {
+                "id": "daily_planning",
+                "name": "Task Prioritization & Daily Execution Plan",
+                "status": "ready",
+                "tools": ["task_add", "task_daily_plan"],
+                "permission_level": "SAFE_RESTRICTED_WRITE",
+            },
+            {
                 "id": "form_assist",
                 "name": "Website Form Assistance (Human-Confirmed Fill)",
                 "status": "ready",
