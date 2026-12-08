@@ -13,6 +13,7 @@ const state = {
   capturedPage: null,
   attachedDocument: null,
   screenshotAttached: false,
+  screenshotDataUrl: null,
   streaming: false,
   pendingOriginPattern: null
 };
@@ -57,6 +58,7 @@ const el = {
   btnAuthLogin: document.getElementById("btnAuthLogin"),
   btnAuthRegister: document.getElementById("btnAuthRegister"),
   btnAuthLogout: document.getElementById("btnAuthLogout"),
+  btnDeleteAccount: document.getElementById("btnDeleteAccount"),
   inpManualToken: document.getElementById("inpManualToken"),
   btnPairBackend: document.getElementById("btnPairBackend"),
   selModel: document.getElementById("selModel"),
@@ -246,6 +248,8 @@ async function refreshBackendStatus() {
       el.statusBackend.textContent = state.authMode === "bearer_user_session" ? "● Sign In" : "● Pairing Needed";
       el.statusBackend.className = "pill pill-demo";
       const extId = chrome?.runtime?.id || "unknown";
+      el.btnAuthLogout?.classList.add("hidden");
+      el.btnDeleteAccount?.classList.add("hidden");
       el.setBackendNote.textContent =
         state.authMode === "bearer_user_session"
           ? `Hosted backend online (${BACKEND_BASE}). Sign in or register below.`
@@ -272,6 +276,7 @@ async function refreshBackendStatus() {
       throw new Error("Could not read config status");
     }
     el.btnAuthLogout?.classList.toggle("hidden", state.authMode !== "bearer_user_session");
+    el.btnDeleteAccount?.classList.toggle("hidden", state.authMode !== "bearer_user_session");
     const cfg = await cfgResp.json();
     state.config = cfg;
 
@@ -365,9 +370,10 @@ function renderAttachmentChips() {
   }
   if (state.screenshotAttached) {
     chips.push({
-      label: "Screenshot attached (text-only disclosure)",
+      label: state.screenshotDataUrl ? "Screenshot attached (vision ready)" : "Screenshot attached (text-only disclosure)",
       onRemove: () => {
         state.screenshotAttached = false;
+        state.screenshotDataUrl = null;
         renderAttachmentChips();
       }
     });
@@ -441,8 +447,9 @@ async function attachScreenshot() {
     return;
   }
   state.screenshotAttached = true;
-  renderAttachmentChips();
   const supportsVision = Boolean(state.config?.ai?.supports_vision);
+  state.screenshotDataUrl = supportsVision ? (resp.dataUrl || null) : null;
+  renderAttachmentChips();
   if (!supportsVision) {
     showBanner(
       "Screenshot captured, but the active Groq model is text-only. MILO will disclose this honestly and rely on captured DOM text instead of claiming visual inspection.",
@@ -1004,6 +1011,7 @@ async function sendMessage(overrideText = null) {
       page_context: el.chkAutoLens.checked ? state.capturedPage : null,
       attached_document: state.attachedDocument,
       screenshot_attached: state.screenshotAttached,
+      screenshot_data_url: state.screenshotDataUrl,
       model_override: el.selModel.value
     };
 
@@ -1098,6 +1106,7 @@ async function sendMessage(overrideText = null) {
     state.streaming = false;
     state.attachedDocument = null;
     state.screenshotAttached = false;
+    state.screenshotDataUrl = null;
     renderAttachmentChips();
     el.btnSend.disabled = false;
     scrollToBottom();
@@ -1332,9 +1341,28 @@ async function handleProdAuth(endpoint) {
 el.btnAuthLogin?.addEventListener("click", () => handleProdAuth("/api/v1/auth/login"));
 el.btnAuthRegister?.addEventListener("click", () => handleProdAuth("/api/v1/auth/register"));
 el.btnAuthLogout?.addEventListener("click", async () => {
+  await apiFetch("/api/v1/auth/logout", { method: "POST" }).catch(() => {});
   await setStoredBearer(null);
   startNewChat();
   await refreshBackendStatus();
+});
+
+el.btnDeleteAccount?.addEventListener("click", async () => {
+  if (!window.confirm("Permanently delete your MILO account, chats, Gmail connection, exports, and saved memory?")) {
+    return;
+  }
+  try {
+    const resp = await apiFetch("/api/v1/account", { method: "DELETE" });
+    if (!resp.ok) {
+      const err = await resp.json().catch(() => ({}));
+      throw new Error(err.detail || `Delete failed (${resp.status})`);
+    }
+    await setStoredBearer(null);
+    startNewChat();
+    await refreshBackendStatus();
+  } catch (err) {
+    el.setBackendNote.textContent = `Account delete error: ${err.message}`;
+  }
 });
 
 el.btnSaveGroqKey.addEventListener("click", async () => {

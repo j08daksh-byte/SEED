@@ -12,7 +12,7 @@ from urllib.parse import urlparse
 import httpx
 
 from backend.ai.base import AIProvider, ToolCall
-from backend.ai.registry import verify_free_tier_eligibility
+from backend.ai.registry import verify_free_tier_eligibility, verify_provider_mailbox_compliance
 from backend.config import Settings
 from backend.db import Database
 from backend.services.calendar_service import prepare_calendar_event
@@ -511,6 +511,7 @@ class ChatOrchestrator:
         page_context: Optional[dict[str, Any]] = None,
         attached_document: Optional[dict[str, Any]] = None,
         screenshot_attached: bool = False,
+        screenshot_data_url: Optional[str] = None,
         model_override: Optional[str] = None,
         user_id: str = "local_default",
     ) -> AsyncIterator[str]:
@@ -662,7 +663,19 @@ class ChatOrchestrator:
                 "\n\n[SYSTEM NOTE: User attached a screenshot, but the current provider/model is text-only. "
                 "Do not pretend to see the image; explicitly state that text-only DOM analysis is used.]"
             )
-        llm_messages.append({"role": "user", "content": current_user_content})
+
+        if screenshot_attached and caps.supports_vision and screenshot_data_url and screenshot_data_url.startswith("data:image/"):
+            llm_messages.append(
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": current_user_content},
+                        {"type": "image_url", "image_url": {"url": screenshot_data_url}},
+                    ],
+                }
+            )
+        else:
+            llm_messages.append({"role": "user", "content": current_user_content})
 
         collected_cards: list[dict[str, Any]] = []
         collected_sources: list[dict[str, Any]] = []
@@ -671,7 +684,11 @@ class ChatOrchestrator:
             collected_sources.append({"title": sanitized_page.title or "Current Tab", "url": sanitized_page.url})
 
         final_text = ""
-        model_used = model_override or self.db.get_setting("active_model") or self.settings.default_model
+        active_pref_model = self.db.get_user_setting(user_id, "active_model")
+        if screenshot_attached and caps.supports_vision and caps.vision_model:
+            model_used = caps.vision_model
+        else:
+            model_used = model_override or active_pref_model or self.settings.default_model
         compactor = ContextCompactor()
         has_email_context = False
 
@@ -684,7 +701,7 @@ class ChatOrchestrator:
 
         def _reserve_quota(prov: str, mdl: str) -> tuple[bool, dict[str, int]]:
             est = compactor.estimate_tokens(" ".join(str(m.get("content") or "") for m in llm_messages)) + 300
-            return self.db.reserve_quota_slot(prov, mdl, est)
+            return self.db.reserve_quota_slot(prov, mdl, est, user_id=user_id)
 
         max_rounds = 5
         for round_idx in range(max_rounds):
@@ -893,26 +910,39 @@ class ChatOrchestrator:
         bound_mode = gmail_status.get("mode", "demo")
         bound_email = gmail_status.get("email")
 
-        if tc.name in mail_tools and gmail_status.get("connected") and not gmail_status.get("mailbox_ai_consent"):
-            cards.append(
-                {
-                    "type": "consent_required",
-                    "title": "Mailbox AI Processing Consent Required",
-                    "description": (
-                        f"Live Gmail ({bound_email}) is connected. Before sending mailbox contents to the AI model, "
-                        "please grant informed permission below."
-                    ),
-                }
-            )
-            return (
-                {
-                    "ok": False,
-                    "error": "Mailbox AI consent has not been granted yet. Ask the user to approve the consent card.",
-                    "summary": "Waiting for mailbox AI consent",
-                },
-                cards,
-                sources,
-            )
+        if tc.name in mail_tools and gmail_status.get("connected"):
+            if not gmail_status.get("mailbox_ai_consent"):
+                cards.append(
+                    {
+                        "type": "consent_required",
+                        "title": "Mailbox AI Processing Consent Required",
+                        "description": (
+                            f"Live Gmail ({bound_email}) is connected. Before sending mailbox contents to the AI model, "
+                            "please grant informed permission below."
+                        ),
+                    }
+                )
+                return (
+                    {
+                        "ok": False,
+                        "error": "Mailbox AI consent has not been granted yet. Ask the user to approve the consent card.",
+                        "summary": "Waiting for mailbox AI consent",
+                    },
+                    cards,
+                    sources,
+                )
+            comp_ok, comp_reason = verify_provider_mailbox_compliance(self.ai.capabilities().provider_name, self.settings)
+            if not comp_ok:
+                return (
+                    {
+                        "ok": False,
+                        "compliance_blocked": True,
+                        "error": comp_reason,
+                        "summary": "Blocked by Google API user-data compliance policy",
+                    },
+                    cards,
+                    sources,
+                )
 
         # Deduplicate read-only idempotent tool lookups within short TTL (adapted from MILO CallDeduplicator)
         dedup_tools = {"web_research_fetch", "memory_search", "task_daily_plan"}
@@ -1204,7 +1234,7 @@ class ChatOrchestrator:
                 title = str(args.get("title") or "MILO Briefing").strip()
                 body_md = str(args.get("content_markdown") or "").strip()
                 fmt = str(args.get("format") or "pdf").lower()
-                doc_info = generate_briefing_document(title=title, content_markdown=body_md, fmt=fmt)
+                doc_info = generate_briefing_document(title=title, content_markdown=body_md, fmt=fmt, user_id=user_id)
                 cards.append({"type": "document_ready", "title": title, **doc_info})
                 return (
                     {
@@ -1227,6 +1257,7 @@ class ChatOrchestrator:
                     when_text=when_text,
                     duration_minutes=dur,
                     notes=notes,
+                    user_id=user_id,
                 )
                 cards.append({"type": "calendar_event", **evt})
                 return (
@@ -1291,6 +1322,7 @@ class ChatOrchestrator:
                     priority=args.get("priority"),
                     duration_minutes=args.get("duration_minutes"),
                     blocker_note=args.get("blocker_note"),
+                    user_id=user_id,
                 )
                 return (
                     {
@@ -1303,7 +1335,7 @@ class ChatOrchestrator:
                 )
 
             if tc.name == "task_daily_plan":
-                plan = build_daily_execution_plan(db=self.db)
+                plan = build_daily_execution_plan(db=self.db, user_id=user_id)
                 cards.append({"type": "daily_plan", **plan})
                 return (
                     {

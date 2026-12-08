@@ -21,10 +21,12 @@
 
 | Control | Local (`MILO_ENV=local`) | Production (`MILO_ENV=production`) |
 |---|---|---|
-| **Auth Mechanism** | Loopback `X-MILO-Token` pairing | Per-user HMAC-SHA256 `Authorization: Bearer` JWT (`/api/v1/auth/register`, `/login`) |
+| **Auth Mechanism** | Loopback `X-MILO-Token` pairing | Per-user HMAC-SHA256 `Authorization: Bearer` JWT with `jti` revocation (`/auth/register`, `/login`, `/logout`, `DELETE /account`) |
 | **CORS & Origins** | `chrome-extension://*` + `127.0.0.1:8788` | Explicit `MILO_ALLOWED_EXTENSION_IDS` + HTTPS `MILO_PUBLIC_BASE_URL` only |
+| **Rate Limiting & Quotas** | Atomic global quota ledger | Sliding-window per-IP auth + per-user API rate limiting (`429`), plus per-user and global atomic quota caps |
+| **OAuth & Compliance** | Local workspace token | Fernet-encrypted per-user OAuth storage (`gmail_token.enc`) + `MILO_PROVIDER_NO_TRAINING_CONFIRMED` Limited-Use gate |
 | **Startup Gate** | Auto-creates local `.milo_token` | **Fail-closed** `validate_production_startup()` rejects `http://`, `localhost`, missing `MILO_SESSION_SECRET`, or empty `MILO_ALLOWED_EXTENSION_IDS` |
-| **User Data Isolation** | Single `local_default` workspace | Strict `user_id` scoping on conversations, pending actions, OAuth tokens, FTS5 memory, and exports |
+| **User Data Isolation** | Single `local_default` workspace | Strict `user_id` scoping on conversations, pending actions, OAuth tokens, FTS5 memory, settings, tasks, and exports |
 | **Demo Mode** | Enabled fallback (`true`) | Disabled by default (`false`) |
 
 ---

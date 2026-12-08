@@ -92,6 +92,7 @@ class Database:
 
                 CREATE TABLE IF NOT EXISTS quota_usage (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_id TEXT NOT NULL DEFAULT '__global__',
                     provider TEXT NOT NULL,
                     model TEXT NOT NULL,
                     window_day TEXT NOT NULL,
@@ -99,7 +100,12 @@ class Database:
                     requests INTEGER NOT NULL DEFAULT 0,
                     estimated_tokens INTEGER NOT NULL DEFAULT 0,
                     updated_at TEXT NOT NULL,
-                    UNIQUE(provider, window_day, window_minute)
+                    UNIQUE(user_id, provider, window_day, window_minute)
+                );
+
+                CREATE TABLE IF NOT EXISTS revoked_tokens (
+                    jti TEXT PRIMARY KEY,
+                    expires_at INTEGER NOT NULL
                 );
 
                 CREATE TABLE IF NOT EXISTS settings (
@@ -164,6 +170,27 @@ class Database:
                 if "user_id" not in t_cols:
                     conn.execute(f"ALTER TABLE {tbl} ADD COLUMN user_id TEXT NOT NULL DEFAULT 'local_default'")
 
+            # Migration 003: per-user quota isolation table upgrade
+            q_cols = {row["name"] for row in conn.execute("PRAGMA table_info(quota_usage)").fetchall()}
+            if "user_id" not in q_cols:
+                conn.executescript(
+                    """
+                    DROP TABLE IF EXISTS quota_usage;
+                    CREATE TABLE quota_usage (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        user_id TEXT NOT NULL DEFAULT '__global__',
+                        provider TEXT NOT NULL,
+                        model TEXT NOT NULL,
+                        window_day TEXT NOT NULL,
+                        window_minute TEXT NOT NULL,
+                        requests INTEGER NOT NULL DEFAULT 0,
+                        estimated_tokens INTEGER NOT NULL DEFAULT 0,
+                        updated_at TEXT NOT NULL,
+                        UNIQUE(user_id, provider, window_day, window_minute)
+                    );
+                    """
+                )
+
             now_mig = _utc_now()
             conn.execute(
                 "INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES ('001_initial', ?)",
@@ -171,6 +198,10 @@ class Database:
             )
             conn.execute(
                 "INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES ('002_user_isolation', ?)",
+                (now_mig,),
+            )
+            conn.execute(
+                "INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES ('003_prod_security', ?)",
                 (now_mig,),
             )
 
@@ -194,7 +225,46 @@ class Database:
             ).fetchone()
             return dict(row) if row else None
 
-    # --- Settings ---
+    def revoke_token(self, jti: str, expires_at: int) -> None:
+        if not jti:
+            return
+        with self.connect() as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO revoked_tokens (jti, expires_at) VALUES (?, ?)",
+                (jti, int(expires_at)),
+            )
+
+    def is_token_revoked(self, jti: str) -> bool:
+        if not jti:
+            return False
+        with self.connect() as conn:
+            row = conn.execute("SELECT 1 FROM revoked_tokens WHERE jti = ?", (jti,)).fetchone()
+            return row is not None
+
+    def delete_user_data(self, user_id: str) -> None:
+        with self.connect() as conn:
+            conn.execute("DELETE FROM pending_actions WHERE user_id = ?", (user_id,))
+            conn.execute("DELETE FROM conversations WHERE user_id = ?", (user_id,))
+            conn.execute("DELETE FROM reminders WHERE user_id = ?", (user_id,))
+            conn.execute("DELETE FROM tasks WHERE user_id = ?", (user_id,))
+            conn.execute("DELETE FROM oauth_states WHERE user_id = ?", (user_id,))
+            conn.execute("DELETE FROM quota_usage WHERE user_id = ?", (user_id,))
+            conn.execute("DELETE FROM settings WHERE key LIKE ? OR key LIKE ?", (f"{user_id}::%", f"%::{user_id}"))
+            conn.execute("DELETE FROM users WHERE id = ?", (user_id,))
+
+    # --- Settings (Global & Per-User Isolated) ---
+    @staticmethod
+    def _user_setting_key(user_id: str, key: str) -> str:
+        return key if user_id == "local_default" else f"{user_id}::{key}"
+
+    def get_user_setting(self, user_id: str, key: str, default: Optional[str] = None) -> Optional[str]:
+        return self.get_setting(self._user_setting_key(user_id, key), default=default)
+
+    def set_user_setting(self, user_id: str, key: str, value: str) -> None:
+        self.set_setting(self._user_setting_key(user_id, key), value)
+
+    def get_user_bool_setting(self, user_id: str, key: str, default: bool = False) -> bool:
+        return self.get_bool_setting(self._user_setting_key(user_id, key), default=default)
     def get_setting(self, key: str, default: Optional[str] = None) -> Optional[str]:
         with self.connect() as conn:
             row = conn.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
@@ -521,6 +591,7 @@ class Database:
         max_rpm: int = 24,
         max_rpd: int = 800,
         max_tpd: int = 160000,
+        user_id: str = "__global__",
     ) -> tuple[bool, dict[str, int]]:
         now_dt = datetime.now(timezone.utc)
         day_key = now_dt.strftime("%Y-%m-%d")
@@ -529,16 +600,16 @@ class Database:
             day_row = conn.execute(
                 """
                 SELECT COALESCE(SUM(requests), 0) AS reqs, COALESCE(SUM(estimated_tokens), 0) AS toks
-                FROM quota_usage WHERE provider = ? AND window_day = ?
+                FROM quota_usage WHERE user_id = ? AND provider = ? AND window_day = ?
                 """,
-                (provider, day_key),
+                (user_id, provider, day_key),
             ).fetchone()
             min_row = conn.execute(
                 """
                 SELECT COALESCE(SUM(requests), 0) AS reqs
-                FROM quota_usage WHERE provider = ? AND window_minute = ?
+                FROM quota_usage WHERE user_id = ? AND provider = ? AND window_minute = ?
                 """,
-                (provider, min_key),
+                (user_id, provider, min_key),
             ).fetchone()
         day_reqs = int(day_row["reqs"]) if day_row else 0
         day_toks = int(day_row["toks"]) if day_row else 0
@@ -562,8 +633,12 @@ class Database:
         max_rpm: int = 24,
         max_rpd: int = 800,
         max_tpd: int = 160000,
+        user_id: str = "local_default",
+        user_max_rpm: int = 12,
+        user_max_rpd: int = 250,
+        user_max_tpd: int = 60000,
     ) -> tuple[bool, dict[str, int]]:
-        """Atomically check and reserve a quota slot BEFORE an actual provider HTTP request."""
+        """Atomically check and reserve BOTH per-user and global quota BEFORE an HTTP request."""
         now_dt = datetime.now(timezone.utc)
         day_key = now_dt.strftime("%Y-%m-%d")
         min_key = now_dt.strftime("%Y-%m-%dT%H:%M")
@@ -574,51 +649,62 @@ class Database:
         conn.row_factory = sqlite3.Row
         try:
             conn.execute("BEGIN IMMEDIATE")
-            day_row = conn.execute(
-                """
-                SELECT COALESCE(SUM(requests), 0) AS reqs, COALESCE(SUM(estimated_tokens), 0) AS toks
-                FROM quota_usage WHERE provider = ? AND window_day = ?
-                """,
-                (provider, day_key),
-            ).fetchone()
-            min_row = conn.execute(
-                """
-                SELECT COALESCE(SUM(requests), 0) AS reqs
-                FROM quota_usage WHERE provider = ? AND window_minute = ?
-                """,
-                (provider, min_key),
-            ).fetchone()
-            day_reqs = int(day_row["reqs"]) if day_row else 0
-            day_toks = int(day_row["toks"]) if day_row else 0
-            min_reqs = int(min_row["reqs"]) if min_row else 0
+
+            def _read_scope(scope_uid: str) -> tuple[int, int, int]:
+                d_row = conn.execute(
+                    "SELECT COALESCE(SUM(requests), 0) AS reqs, COALESCE(SUM(estimated_tokens), 0) AS toks FROM quota_usage WHERE user_id = ? AND provider = ? AND window_day = ?",
+                    (scope_uid, provider, day_key),
+                ).fetchone()
+                m_row = conn.execute(
+                    "SELECT COALESCE(SUM(requests), 0) AS reqs FROM quota_usage WHERE user_id = ? AND provider = ? AND window_minute = ?",
+                    (scope_uid, provider, min_key),
+                ).fetchone()
+                return (
+                    int(m_row["reqs"]) if m_row else 0,
+                    int(d_row["reqs"]) if d_row else 0,
+                    int(d_row["toks"]) if d_row else 0,
+                )
+
+            g_min, g_day, g_tok = _read_scope("__global__")
+            u_min, u_day, u_tok = _read_scope(user_id)
+
             info = {
-                "minute_requests": min_reqs,
-                "day_requests": day_reqs,
-                "day_tokens": day_toks,
+                "minute_requests": g_min,
+                "day_requests": g_day,
+                "day_tokens": g_tok,
+                "user_minute_requests": u_min,
+                "user_day_requests": u_day,
                 "max_rpm": max_rpm,
                 "max_rpd": max_rpd,
                 "max_tpd": max_tpd,
+                "user_max_rpm": user_max_rpm,
+                "user_max_rpd": user_max_rpd,
             }
-            if min_reqs >= max_rpm or day_reqs >= max_rpd or (day_toks + est_tok) > max_tpd:
+            global_exceeded = g_min >= max_rpm or g_day >= max_rpd or (g_tok + est_tok) > max_tpd
+            user_exceeded = u_min >= user_max_rpm or u_day >= user_max_rpd or (u_tok + est_tok) > user_max_tpd
+            if global_exceeded or user_exceeded:
                 conn.execute("ROLLBACK")
                 return False, info
 
-            conn.execute(
-                """
-                INSERT INTO quota_usage (provider, model, window_day, window_minute, requests, estimated_tokens, updated_at)
-                VALUES (?, ?, ?, ?, 1, ?, ?)
-                ON CONFLICT(provider, window_day, window_minute) DO UPDATE SET
-                    model = excluded.model,
-                    requests = quota_usage.requests + 1,
-                    estimated_tokens = quota_usage.estimated_tokens + excluded.estimated_tokens,
-                    updated_at = excluded.updated_at
-                """,
-                (provider, model, day_key, min_key, est_tok, now),
-            )
+            for scope_uid in ("__global__", user_id):
+                conn.execute(
+                    """
+                    INSERT INTO quota_usage (user_id, provider, model, window_day, window_minute, requests, estimated_tokens, updated_at)
+                    VALUES (?, ?, ?, ?, ?, 1, ?, ?)
+                    ON CONFLICT(user_id, provider, window_day, window_minute) DO UPDATE SET
+                        model = excluded.model,
+                        requests = quota_usage.requests + 1,
+                        estimated_tokens = quota_usage.estimated_tokens + excluded.estimated_tokens,
+                        updated_at = excluded.updated_at
+                    """,
+                    (scope_uid, provider, model, day_key, min_key, est_tok, now),
+                )
             conn.execute("COMMIT")
-            info["minute_requests"] = min_reqs + 1
-            info["day_requests"] = day_reqs + 1
-            info["day_tokens"] = day_toks + est_tok
+            info["minute_requests"] = g_min + 1
+            info["day_requests"] = g_day + 1
+            info["day_tokens"] = g_tok + est_tok
+            info["user_minute_requests"] = u_min + 1
+            info["user_day_requests"] = u_day + 1
             return True, info
         except Exception:
             try:
@@ -629,7 +715,9 @@ class Database:
         finally:
             conn.close()
 
-    def record_quota_usage(self, provider: str, model: str, estimated_tokens: int) -> None:
+    def record_quota_usage(
+        self, provider: str, model: str, estimated_tokens: int, user_id: str = "__global__"
+    ) -> None:
         now_dt = datetime.now(timezone.utc)
         day_key = now_dt.strftime("%Y-%m-%d")
         min_key = now_dt.strftime("%Y-%m-%dT%H:%M")
@@ -637,13 +725,13 @@ class Database:
         with self.connect() as conn:
             conn.execute(
                 """
-                INSERT INTO quota_usage (provider, model, window_day, window_minute, requests, estimated_tokens, updated_at)
-                VALUES (?, ?, ?, ?, 1, ?, ?)
-                ON CONFLICT(provider, window_day, window_minute) DO UPDATE SET
+                INSERT INTO quota_usage (user_id, provider, model, window_day, window_minute, requests, estimated_tokens, updated_at)
+                VALUES (?, ?, ?, ?, ?, 1, ?, ?)
+                ON CONFLICT(user_id, provider, window_day, window_minute) DO UPDATE SET
                     model = excluded.model,
                     requests = quota_usage.requests + 1,
                     estimated_tokens = quota_usage.estimated_tokens + excluded.estimated_tokens,
                     updated_at = excluded.updated_at
                 """,
-                (provider, model, day_key, min_key, max(1, int(estimated_tokens)), now),
+                (user_id, provider, model, day_key, min_key, max(1, int(estimated_tokens)), now),
             )

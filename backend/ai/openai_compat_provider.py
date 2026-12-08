@@ -26,12 +26,14 @@ class OpenAICompatibleProvider(AIProvider):
         default_model: str,
         api_key: str = "",
         require_free_suffix: bool = False,
+        vision_model: str = "",
     ) -> None:
         self.provider_name = provider_name
         self.base_url = base_url.rstrip("/")
         self.default_model = default_model
         self.api_key = api_key.strip()
         self.require_free_suffix = require_free_suffix
+        self.vision_model = vision_model.strip()
 
     def capabilities(self) -> ProviderCapabilities:
         is_local = self.provider_name == "ollama"
@@ -42,8 +44,8 @@ class OpenAICompatibleProvider(AIProvider):
             fallback_model=None,
             supports_streaming=True,
             supports_tool_calling=True,
-            supports_vision=False,
-            vision_model=None,
+            supports_vision=bool(self.vision_model),
+            vision_model=self.vision_model or None,
             configured=configured,
             status_note=f"Connected via {self.provider_name} ({self.default_model})"
             if configured

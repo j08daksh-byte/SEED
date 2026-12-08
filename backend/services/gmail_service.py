@@ -19,6 +19,7 @@ from googleapiclient.errors import HttpError
 from backend.config import Settings
 from backend.db import Database
 from backend.services.demo_data import DEMO_PROFILE_EMAIL, demo_mailbox
+from backend.services.token_crypto import read_encrypted_token, write_encrypted_token
 
 # Minimum scope supporting read, drafts, send, mark read/unread, archive, and labels
 GMAIL_SCOPES = ["https://www.googleapis.com/auth/gmail.modify"]
@@ -54,27 +55,49 @@ class GmailService:
 
     def _token_path_for_user(self, user_id: str = "local_default") -> Path:
         if user_id == "local_default":
-            return self.settings.gmail_token_path
+            return self.settings.data_dir / "gmail_token.enc"
         safe_uid = re.sub(r"[^a-zA-Z0-9_-]", "_", user_id)[:64] or "user"
-        return self.settings.data_dir / "tokens" / safe_uid / "gmail_token.json"
+        return self.settings.data_dir / "tokens" / safe_uid / "gmail_token.enc"
+
+    def _legacy_token_path(self, user_id: str = "local_default") -> Optional[Path]:
+        if user_id == "local_default":
+            return self.settings.gmail_token_path
+        return None
 
     def _consent_keys(self, user_id: str = "local_default") -> tuple[str, str]:
         if user_id == "local_default":
             return "mailbox_ai_consent", "mailbox_ai_consent_email"
         return f"mailbox_ai_consent::{user_id}", f"mailbox_ai_consent_email::{user_id}"
 
+    def _has_any_token_file(self, user_id: str = "local_default") -> bool:
+        if self._token_path_for_user(user_id).exists():
+            return True
+        legacy = self._legacy_token_path(user_id)
+        return bool(legacy and legacy.exists())
+
     def _load_credentials(self, user_id: str = "local_default") -> Optional[Credentials]:
-        tok_path = self._token_path_for_user(user_id)
-        if not tok_path.exists():
+        enc_path = self._token_path_for_user(user_id)
+        legacy_path = self._legacy_token_path(user_id)
+        raw_info: Optional[dict[str, Any]] = None
+
+        if enc_path.exists():
+            try:
+                raw_info = json.loads(read_encrypted_token(enc_path, self.settings.session_secret))
+            except Exception:
+                return None
+        elif legacy_path and legacy_path.exists():
+            try:
+                raw_info = json.loads(legacy_path.read_text(encoding="utf-8"))
+            except Exception:
+                return None
+        else:
             return None
+
         try:
-            creds = Credentials.from_authorized_user_file(
-                str(tok_path),
-                scopes=GMAIL_SCOPES,
-            )
+            creds = Credentials.from_authorized_user_info(raw_info, scopes=GMAIL_SCOPES)
             if creds and creds.expired and creds.refresh_token:
                 creds.refresh(Request())
-                tok_path.write_text(creds.to_json(), encoding="utf-8")
+                write_encrypted_token(enc_path, creds.to_json(), self.settings.session_secret)
             if creds and creds.valid:
                 return creds
         except Exception:
@@ -100,8 +123,7 @@ class GmailService:
 
     def get_status(self, user_id: str = "local_default") -> dict[str, Any]:
         oauth_configured = self.settings.has_gmail_oauth_client()
-        tok_path = self._token_path_for_user(user_id)
-        token_exists = tok_path.exists()
+        token_exists = self._has_any_token_file(user_id)
         creds = self._load_credentials(user_id=user_id)
         connected_email: Optional[str] = None
         token_error = False
@@ -182,8 +204,7 @@ class GmailService:
         flow.fetch_token(code=code)
         creds = flow.credentials
         tok_path = self._token_path_for_user(user_id)
-        tok_path.parent.mkdir(parents=True, exist_ok=True)
-        tok_path.write_text(creds.to_json(), encoding="utf-8")
+        write_encrypted_token(tok_path, creds.to_json(), self.settings.session_secret)
 
         service = build("gmail", "v1", credentials=creds, cache_discovery=False)
         profile = service.users().getProfile(userId="me").execute()
@@ -200,6 +221,9 @@ class GmailService:
         tok_path = self._token_path_for_user(user_id)
         if tok_path.exists():
             tok_path.unlink()
+        legacy = self._legacy_token_path(user_id)
+        if legacy and legacy.exists():
+            legacy.unlink()
         c_key, e_key = self._consent_keys(user_id)
         self.db.set_setting(c_key, "false")
         self.db.set_setting(e_key, "")
@@ -217,7 +241,7 @@ class GmailService:
         live = self._get_live_service(user_id=user_id)
         if live is not None:
             return live, False
-        if self._token_path_for_user(user_id).exists():
+        if self._has_any_token_file(user_id):
             raise GmailAuthError(
                 "Stored Gmail OAuth session expired or failed verification. Please disconnect or reconnect Gmail in Settings."
             )

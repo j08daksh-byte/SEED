@@ -7,6 +7,7 @@ import hashlib
 import json
 import re
 import secrets
+import shutil
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -30,11 +31,12 @@ from backend.services.auth_service import (
     verify_session_token,
 )
 from backend.services.capability_registry import get_capability_catalog
-from backend.services.document_service import EXPORTS_DIR, extract_uploaded_document
+from backend.services.document_service import extract_uploaded_document, user_exports_dir
 from backend.services.gmail_service import GmailAuthError, GmailService
 from backend.services.navigator_service import build_grounded_comparison, parse_navigation_intent
 from backend.services.orchestrator import ChatOrchestrator
 from backend.services.planner_service import build_daily_execution_plan, complete_task
+from backend.services.rate_limiter import rate_limiter
 
 db = Database(settings.db_path)
 ai_provider = get_ai_provider(settings)
@@ -84,6 +86,23 @@ app.add_middleware(
 )
 
 
+def _client_ip(request: Request) -> str:
+    forwarded = request.headers.get("x-forwarded-for", "").split(",")[0].strip()
+    if forwarded:
+        return forwarded
+    return request.client.host if request.client else "unknown"
+
+
+def _enforce_rate_limit(key: str, max_requests: int, window_seconds: float) -> None:
+    allowed, retry_after = rate_limiter.allow(key, max_requests=max_requests, window_seconds=window_seconds)
+    if not allowed:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=f"Rate limit exceeded. Retry in {retry_after}s.",
+            headers={"Retry-After": str(retry_after)},
+        )
+
+
 def require_auth(
     request: Request,
     authorization: Optional[str] = Header(default=None, alias="Authorization"),
@@ -101,6 +120,11 @@ def require_auth(
         raw_jwt = authorization.split(" ", 1)[1].strip()
         user = verify_session_token(raw_jwt, settings.session_secret)
         if user is not None:
+            if user.jti and db.is_token_revoked(user.jti):
+                raise HTTPException(
+                    status_code=status.HTTP_401_UNAUTHORIZED,
+                    detail="Session token has been signed out or revoked.",
+                )
             return user
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -152,6 +176,7 @@ class ChatStreamRequest(BaseModel):
     page_context: Optional[dict[str, Any]] = None
     attached_document: Optional[dict[str, Any]] = None
     screenshot_attached: bool = False
+    screenshot_data_url: Optional[str] = Field(default=None, max_length=3_000_000)
     model_override: Optional[str] = None
 
 
@@ -212,6 +237,7 @@ def register_user(request: Request, body: UserAuthRequest) -> dict[str, Any]:
     origin = request.headers.get("origin")
     if origin and not _is_allowed_origin(origin):
         raise HTTPException(status_code=403, detail="Origin not allowed.")
+    _enforce_rate_limit(f"auth:{_client_ip(request)}", max_requests=15, window_seconds=60.0)
     _, parsed_addr = parseaddr(body.email.strip())
     if not parsed_addr or not re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", parsed_addr):
         raise HTTPException(status_code=400, detail="Valid email address required.")
@@ -228,12 +254,40 @@ def login_user(request: Request, body: UserAuthRequest) -> dict[str, Any]:
     origin = request.headers.get("origin")
     if origin and not _is_allowed_origin(origin):
         raise HTTPException(status_code=403, detail="Origin not allowed.")
+    _enforce_rate_limit(f"auth:{_client_ip(request)}", max_requests=15, window_seconds=60.0)
     user = db.get_user_by_email(body.email)
     if not user or not verify_password(body.password, user["password_hash"]):
         raise HTTPException(status_code=401, detail="Invalid email or password.")
     token = issue_session_token(user["id"], user["email"], settings.session_secret)
     db.log_event("user_logged_in", {"user_id": user["id"]})
     return {"user_id": user["id"], "email": user["email"], "access_token": token, "token_type": "bearer"}
+
+
+@app.post("/api/v1/auth/logout")
+def logout_user(user: AuthenticatedUser = Depends(require_auth)) -> dict[str, Any]:
+    if user.jti:
+        db.revoke_token(user.jti, user.exp)
+    db.log_event("user_logged_out", {"user_id": user.user_id})
+    return {"logged_out": True}
+
+
+@app.delete("/api/v1/account")
+def delete_account(user: AuthenticatedUser = Depends(require_auth)) -> dict[str, Any]:
+    """Delete user's conversations, Gmail tokens, memory, exports, tasks, settings, and account."""
+    if user.jti:
+        db.revoke_token(user.jti, user.exp)
+    gmail_service.disconnect(user_id=user.user_id)
+    orchestrator.memory.delete_user_memory(user.user_id)
+    if user.user_id != "local_default":
+        exp_dir = user_exports_dir(user.user_id)
+        if exp_dir.exists():
+            shutil.rmtree(exp_dir, ignore_errors=True)
+        tok_dir = gmail_service._token_path_for_user(user.user_id).parent
+        if tok_dir.exists():
+            shutil.rmtree(tok_dir, ignore_errors=True)
+    db.delete_user_data(user.user_id)
+    db.log_event("account_deleted", {"user_id": user.user_id})
+    return {"deleted": True, "user_id": user.user_id}
 
 
 @app.post("/api/v1/auth/pair")
@@ -246,6 +300,7 @@ def pair_extension(request: Request, body: PairRequest) -> dict[str, Any]:
             status_code=403,
             detail="Shared token pairing is disabled in production. Sign in via /api/v1/auth/login or /register.",
         )
+    _enforce_rate_limit(f"auth:{_client_ip(request)}", max_requests=15, window_seconds=60.0)
     origin = request.headers.get("origin") or ""
     if body.manual_token:
         if not secrets.compare_digest(body.manual_token.strip(), settings.api_token):
@@ -276,13 +331,16 @@ async def config_status(user: AuthenticatedUser = Depends(require_auth)) -> dict
     caps = ai_provider.capabilities()
     gmail_status = gmail_service.get_status(user_id=user.user_id)
     c_key, _ = gmail_service._consent_keys(user.user_id)
+    active_model = db.get_user_setting(user.user_id, "active_model") or caps.default_model
+    preferred_language = db.get_user_setting(user.user_id, "preferred_language", "auto")
+    demo_mode = db.get_user_bool_setting(user.user_id, "demo_mode", gmail_service.is_demo_enabled())
     return {
         "user": {"user_id": user.user_id, "email": user.email, "auth_mode": user.auth_mode},
         "env": settings.env,
         "ai": {
             "provider": caps.provider_name,
             "configured": caps.configured,
-            "default_model": db.get_setting("active_model") or caps.default_model,
+            "default_model": active_model,
             "fallback_model": caps.fallback_model,
             "supports_streaming": caps.supports_streaming,
             "supports_tool_calling": caps.supports_tool_calling,
@@ -293,9 +351,9 @@ async def config_status(user: AuthenticatedUser = Depends(require_auth)) -> dict
         "gmail": gmail_status,
         "preferences": {
             "mailbox_ai_consent": db.get_bool_setting(c_key, False),
-            "demo_mode": gmail_service.is_demo_enabled(),
-            "preferred_language": db.get_setting("preferred_language", "auto"),
-            "active_model": db.get_setting("active_model") or settings.default_model,
+            "demo_mode": demo_mode,
+            "preferred_language": preferred_language,
+            "active_model": active_model,
         },
     }
 
@@ -313,11 +371,11 @@ def update_preferences(body: PreferencesUpdate, user: AuthenticatedUser = Depend
             {"user_id": user.user_id, "consent": body.mailbox_ai_consent, "email": gmail_stat.get("email")},
         )
     if body.demo_mode is not None:
-        db.set_setting("demo_mode", "true" if body.demo_mode else "false")
+        db.set_user_setting(user.user_id, "demo_mode", "true" if body.demo_mode else "false")
     if body.preferred_language is not None and body.preferred_language in ("auto", "en", "hi", "hinglish"):
-        db.set_setting("preferred_language", body.preferred_language)
+        db.set_user_setting(user.user_id, "preferred_language", body.preferred_language)
     if body.active_model is not None and body.active_model.strip():
-        db.set_setting("active_model", body.active_model.strip())
+        db.set_user_setting(user.user_id, "active_model", body.active_model.strip())
     if body.groq_api_key is not None and body.groq_api_key.strip() and not settings.is_production():
         settings.set_runtime_groq_key(body.groq_api_key, persist_env=True)
         db.log_event("groq_key_updated", {"configured": True})
@@ -363,6 +421,7 @@ def delete_conversation(conversation_id: str, user: AuthenticatedUser = Depends(
 # --- Streaming Chat & Tool Orchestration ---
 @app.post("/api/v1/chat/stream")
 async def chat_stream(body: ChatStreamRequest, user: AuthenticatedUser = Depends(require_auth)) -> StreamingResponse:
+    _enforce_rate_limit(f"chat:{user.user_id}", max_requests=30, window_seconds=60.0)
     generator = orchestrator.stream_turn(
         conversation_id=body.conversation_id,
         user_message=body.message,
@@ -370,6 +429,7 @@ async def chat_stream(body: ChatStreamRequest, user: AuthenticatedUser = Depends
         page_context=body.page_context,
         attached_document=body.attached_document,
         screenshot_attached=body.screenshot_attached,
+        screenshot_data_url=body.screenshot_data_url,
         model_override=body.model_override,
         user_id=user.user_id,
     )
@@ -668,8 +728,12 @@ def capabilities_endpoint() -> dict[str, Any]:
     return get_capability_catalog(settings, ai_provider, gmail_service)
 
 
-@app.post("/api/v1/documents/extract", dependencies=[Depends(require_auth)])
-def extract_document_endpoint(body: DocumentExtractRequest) -> dict[str, Any]:
+@app.post("/api/v1/documents/extract")
+def extract_document_endpoint(
+    body: DocumentExtractRequest,
+    user: AuthenticatedUser = Depends(require_auth),
+) -> dict[str, Any]:
+    _enforce_rate_limit(f"docs:{user.user_id}", max_requests=20, window_seconds=60.0)
     try:
         raw_bytes = base64.b64decode(body.content_base64, validate=True)
         extracted = extract_uploaded_document(body.filename, raw_bytes)
@@ -678,12 +742,13 @@ def extract_document_endpoint(body: DocumentExtractRequest) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail=f"Document extraction failed: {exc}") from exc
 
 
-@app.get("/api/v1/exports/{filename}", dependencies=[Depends(require_auth)])
-def download_export(filename: str) -> FileResponse:
+@app.get("/api/v1/exports/{filename}")
+def download_export(filename: str, user: AuthenticatedUser = Depends(require_auth)) -> FileResponse:
     safe_name = Path(filename).name
-    target = (EXPORTS_DIR / safe_name).resolve()
+    base_dir = user_exports_dir(user.user_id).resolve()
+    target = (base_dir / safe_name).resolve()
     try:
-        target.relative_to(EXPORTS_DIR.resolve())
+        target.relative_to(base_dir)
     except ValueError as exc:
         raise HTTPException(status_code=403, detail="Invalid export path.") from exc
     if not target.is_file():
@@ -692,14 +757,14 @@ def download_export(filename: str) -> FileResponse:
 
 
 # --- Tasks & Daily Execution Plan ---
-@app.get("/api/v1/tasks/plan", dependencies=[Depends(require_auth)])
-def get_daily_plan_endpoint() -> dict[str, Any]:
-    return build_daily_execution_plan(db)
+@app.get("/api/v1/tasks/plan")
+def get_daily_plan_endpoint(user: AuthenticatedUser = Depends(require_auth)) -> dict[str, Any]:
+    return build_daily_execution_plan(db, user_id=user.user_id)
 
 
-@app.post("/api/v1/tasks/{task_id}/complete", dependencies=[Depends(require_auth)])
-def complete_task_endpoint(task_id: str) -> dict[str, Any]:
-    ok = complete_task(db, task_id)
+@app.post("/api/v1/tasks/{task_id}/complete")
+def complete_task_endpoint(task_id: str, user: AuthenticatedUser = Depends(require_auth)) -> dict[str, Any]:
+    ok = complete_task(db, task_id, user_id=user.user_id)
     if not ok:
         raise HTTPException(status_code=404, detail="Task not found")
     return {"completed": True, "task_id": task_id}

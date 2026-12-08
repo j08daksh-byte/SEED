@@ -48,6 +48,7 @@ def add_task(
     deadline_iso: Optional[str] = None,
     duration_minutes: Optional[int] = None,
     blocker_note: Optional[str] = None,
+    user_id: str = "local_default",
 ) -> dict[str, Any]:
     parsed = parse_task_text(raw_text)
     task_id = f"TSK-{uuid.uuid4().hex[:8].upper()}"
@@ -61,13 +62,14 @@ def add_task(
     with db.connect() as conn:
         conn.execute(
             """
-            INSERT INTO tasks (id, title, priority, deadline_iso, duration_minutes, status, blocker_note, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, 'pending', ?, ?, ?)
+            INSERT INTO tasks (id, user_id, title, priority, deadline_iso, duration_minutes, status, blocker_note, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)
             """,
-            (task_id, parsed["title"], final_prio, final_dl, final_dur, blocker_note, now, now),
+            (task_id, user_id, parsed["title"], final_prio, final_dl, final_dur, blocker_note, now, now),
         )
     return {
         "id": task_id,
+        "user_id": user_id,
         "title": parsed["title"],
         "priority": final_prio,
         "deadline_iso": final_dl,
@@ -77,16 +79,18 @@ def add_task(
     }
 
 
-def complete_task(db: Database, task_id: str) -> bool:
+def complete_task(db: Database, task_id: str, user_id: str = "local_default") -> bool:
     with db.connect() as conn:
         cur = conn.execute(
-            "UPDATE tasks SET status = 'completed', updated_at = ? WHERE id = ?",
-            (datetime.now(timezone.utc).isoformat(), task_id),
+            "UPDATE tasks SET status = 'completed', updated_at = ? WHERE id = ? AND user_id = ?",
+            (datetime.now(timezone.utc).isoformat(), task_id, user_id),
         )
         return cur.rowcount == 1
 
 
-def build_daily_execution_plan(db: Database, start_hour: int = 9, end_hour: int = 21) -> dict[str, Any]:
+def build_daily_execution_plan(
+    db: Database, start_hour: int = 9, end_hour: int = 21, user_id: str = "local_default"
+) -> dict[str, Any]:
     """Score pending tasks (MILO TaskPrioritizer formula) and schedule into conflict-free slots."""
     now_local = datetime.now().astimezone()
     day_start = now_local.replace(hour=start_hour, minute=0, second=0, microsecond=0)
@@ -101,11 +105,17 @@ def build_daily_execution_plan(db: Database, start_hour: int = 9, end_hour: int 
     with db.connect() as conn:
         task_rows = [
             dict(r)
-            for r in conn.execute("SELECT * FROM tasks WHERE status != 'completed' ORDER BY created_at ASC").fetchall()
+            for r in conn.execute(
+                "SELECT * FROM tasks WHERE user_id = ? AND status != 'completed' ORDER BY created_at ASC",
+                (user_id,),
+            ).fetchall()
         ]
         reminder_rows = [
             dict(r)
-            for r in conn.execute("SELECT title, start_iso, end_iso FROM reminders ORDER BY start_iso ASC").fetchall()
+            for r in conn.execute(
+                "SELECT title, start_iso, end_iso FROM reminders WHERE user_id = ? ORDER BY start_iso ASC",
+                (user_id,),
+            ).fetchall()
         ]
 
     # Collect fixed commitments for today

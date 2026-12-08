@@ -120,6 +120,17 @@ class ContextualMemory:
             )
         return True
 
+    def delete_user_memory(self, user_id: str) -> int:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT record_id FROM memory_records WHERE namespace LIKE ?",
+                (f"{user_id}:%",),
+            ).fetchall()
+            for r in rows:
+                conn.execute("DELETE FROM memory_fts WHERE record_id = ?", (r["record_id"],))
+            cur = conn.execute("DELETE FROM memory_records WHERE namespace LIKE ?", (f"{user_id}:%",))
+            return int(cur.rowcount)
+
     @staticmethod
     def _build_fts_query(query: str) -> str:
         tokens = re.findall(r"[A-Za-z0-9_]{2,}", query or "")
@@ -139,7 +150,21 @@ class ContextualMemory:
         if not fts_q:
             return []
         with self._connect() as conn:
-            if namespace:
+            if namespace and user_id:
+                effective_ns = namespace if namespace.startswith(f"{user_id}:") else f"{user_id}:{namespace}"
+                rows = conn.execute(
+                    """
+                    SELECT r.record_id, r.namespace, r.source_path, r.content, r.updated_at,
+                           bm25(memory_fts) AS rank
+                    FROM memory_fts
+                    JOIN memory_records r ON memory_fts.record_id = r.record_id
+                    WHERE memory_fts MATCH ? AND r.namespace = ? AND r.namespace LIKE ?
+                    ORDER BY rank ASC
+                    LIMIT ?
+                    """,
+                    (fts_q, effective_ns, f"{user_id}:%", int(limit)),
+                ).fetchall()
+            elif namespace:
                 rows = conn.execute(
                     """
                     SELECT r.record_id, r.namespace, r.source_path, r.content, r.updated_at,

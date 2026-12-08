@@ -63,6 +63,7 @@ CREATE TABLE IF NOT EXISTS oauth_states (
 
 CREATE TABLE IF NOT EXISTS quota_usage (
     id BIGSERIAL PRIMARY KEY,
+    user_id TEXT NOT NULL DEFAULT '__global__',
     provider TEXT NOT NULL,
     model TEXT NOT NULL,
     window_day TEXT NOT NULL,
@@ -70,7 +71,12 @@ CREATE TABLE IF NOT EXISTS quota_usage (
     requests INTEGER NOT NULL DEFAULT 0,
     estimated_tokens INTEGER NOT NULL DEFAULT 0,
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    UNIQUE(provider, window_day, window_minute)
+    UNIQUE(user_id, provider, window_day, window_minute)
+);
+
+CREATE TABLE IF NOT EXISTS revoked_tokens (
+    jti TEXT PRIMARY KEY,
+    expires_at BIGINT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS reminders (

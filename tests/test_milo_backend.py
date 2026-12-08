@@ -445,19 +445,33 @@ def test_autonomy_multi_step_planner_dedup_memory_and_failure_reporting(client, 
     from backend.services.planner_service import add_task, build_daily_execution_plan, complete_task
 
     # 1. Task prioritization (EN/Hinglish) + conflict-free daily execution plan
+    with db.connect() as conn:
+        conn.execute(
+            "DELETE FROM tasks WHERE user_id = 'local_default' AND ("
+            "title LIKE 'Organize old bookmarks%' OR title LIKE 'NovaStack interview prep%' "
+            "OR title LIKE 'Deploy production OAuth%' OR title LIKE 'Revise FastAPI SSE notes%'"
+            ")"
+        )
     t_low = add_task(db, "Organize old bookmarks P3 30 mins")
     t_high = add_task(db, "NovaStack interview prep P0 45 mins kal subah 10 baje")
     t_blocked = add_task(db, "Deploy production OAuth", blocker_note="Awaiting Google Cloud client secret")
-    plan = build_daily_execution_plan(db)
-    assert plan["pending_count"] >= 3
-    scheduled_ids = [b["task_id"] for b in plan["scheduled_blocks"]]
-    assert t_high["id"] in scheduled_ids
-    assert t_low["id"] in scheduled_ids
-    # P0 high-urgency task must score higher and be scheduled before P3 low task
-    assert scheduled_ids.index(t_high["id"]) < scheduled_ids.index(t_low["id"])
-    assert any(u["id"] == t_blocked["id"] for u in plan["unscheduled"])
-    assert complete_task(db, t_low["id"]) is True
-    assert client.post(f"/api/v1/tasks/{t_high['id']}/complete", headers=auth_headers).status_code == 200
+    try:
+        plan = build_daily_execution_plan(db)
+        assert plan["pending_count"] >= 3
+        scheduled_ids = [b["task_id"] for b in plan["scheduled_blocks"]]
+        assert t_high["id"] in scheduled_ids
+        assert t_low["id"] in scheduled_ids
+        # P0 high-urgency task must score higher and be scheduled before P3 low task
+        assert scheduled_ids.index(t_high["id"]) < scheduled_ids.index(t_low["id"])
+        assert any(u["id"] == t_blocked["id"] for u in plan["unscheduled"])
+        assert complete_task(db, t_low["id"]) is True
+        assert client.post(f"/api/v1/tasks/{t_high['id']}/complete", headers=auth_headers).status_code == 200
+    finally:
+        with db.connect() as conn:
+            conn.execute(
+                "DELETE FROM tasks WHERE id IN (?, ?, ?)",
+                (t_low["id"], t_high["id"], t_blocked["id"]),
+            )
 
     # 2. ToolCallDeduplicator prevents redundant lookups within TTL
     dedup = ToolCallDeduplicator(ttl_seconds=30.0)
@@ -751,4 +765,181 @@ def test_production_startup_user_isolation_and_extension_build(client, monkeypat
     finally:
         shutil.rmtree(DIST_DIR / out_name, ignore_errors=True)
         zip_p.unlink(missing_ok=True)
+
+
+def test_multi_user_production_security_encryption_revocation_rate_limit_and_compliance(client, monkeypatch):
+    import asyncio
+    import uuid
+    from backend.ai.base import AIStreamEvent, ProviderCapabilities
+    from backend.ai.registry import verify_provider_mailbox_compliance
+    from backend.main import gmail_service, orchestrator
+    from backend.services.document_service import generate_briefing_document, user_exports_dir
+    from backend.services.planner_service import add_task
+    from backend.services.token_crypto import read_encrypted_token, write_encrypted_token
+
+    # 1. Register two independent users with unique X-Forwarded-For to isolate auth rate bucket
+    email_a = f"sec_alice_{uuid.uuid4().hex[:6]}@example.test"
+    email_b = f"sec_bob_{uuid.uuid4().hex[:6]}@example.test"
+    reg_a = client.post(
+        "/api/v1/auth/register",
+        json={"email": email_a, "password": "StrongPassword123!"},
+        headers={"X-Forwarded-For": "203.0.113.10"},
+    )
+    reg_b = client.post(
+        "/api/v1/auth/register",
+        json={"email": email_b, "password": "StrongPassword456!"},
+        headers={"X-Forwarded-For": "203.0.113.11"},
+    )
+    assert reg_a.status_code == 200
+    assert reg_b.status_code == 200
+    uid_a, tok_a = reg_a.json()["user_id"], reg_a.json()["access_token"]
+    uid_b, tok_b = reg_b.json()["user_id"], reg_b.json()["access_token"]
+    hdr_a = {"Authorization": f"Bearer {tok_a}"}
+    hdr_b = {"Authorization": f"Bearer {tok_b}"}
+
+    # 2. Encrypted OAuth token storage per user (never plaintext on disk)
+    tok_path_a = gmail_service._token_path_for_user(uid_a)
+    write_encrypted_token(tok_path_a, '{"token": "ya29.alice-secret-oauth"}', settings.session_secret)
+    raw_disk = tok_path_a.read_bytes()
+    assert b"ya29.alice-secret-oauth" not in raw_disk
+    assert "ya29.alice-secret-oauth" in read_encrypted_token(tok_path_a, settings.session_secret)
+
+    # 3. Cross-user export isolation (Alice sees her report; Bob gets 404)
+    doc_res = generate_briefing_document(
+        title="Alice Secret Briefing",
+        content_markdown="# Confidential\n\nAlice only export.",
+        fmt="md",
+        user_id=uid_a,
+    )
+    fname_a = doc_res["filename"]
+    assert client.get(f"/api/v1/exports/{fname_a}", headers=hdr_a).status_code == 200
+    assert client.get(f"/api/v1/exports/{fname_a}", headers=hdr_b).status_code == 404
+
+    # 4. Cross-user task, preference & memory isolation
+    task_a = add_task(db, raw_text="Alice Private Launch Task", priority="P0", user_id=uid_a)
+    plan_a = client.get("/api/v1/tasks/plan", headers=hdr_a).json()
+    plan_b = client.get("/api/v1/tasks/plan", headers=hdr_b).json()
+    all_a_ids = {(b.get("task_id") or b.get("id")) for b in plan_a["scheduled_blocks"] + plan_a["unscheduled"]}
+    all_b_ids = {(b.get("task_id") or b.get("id")) for b in plan_b["scheduled_blocks"] + plan_b["unscheduled"]}
+    assert task_a["id"] in all_a_ids
+    assert task_a["id"] not in all_b_ids
+    assert plan_a["pending_count"] >= 1
+    assert plan_b["pending_count"] == 0
+    assert client.post(f"/api/v1/tasks/{task_a['id']}/complete", headers=hdr_b).status_code == 404
+
+    assert client.post(
+        "/api/v1/config/preferences",
+        json={"preferred_language": "hi", "active_model": "qwen/qwen3.8-27b"},
+        headers=hdr_a,
+    ).status_code == 200
+    cfg_a = client.get("/api/v1/config/status", headers=hdr_a).json()
+    cfg_b = client.get("/api/v1/config/status", headers=hdr_b).json()
+    assert cfg_a["preferences"]["preferred_language"] == "hi"
+    assert cfg_a["preferences"]["active_model"] == "qwen/qwen3.8-27b"
+    assert cfg_b["preferences"]["preferred_language"] == "auto"
+
+    orchestrator.memory.upsert(f"{uid_a}:user_notes", "alice.md", "Project Falcon secret code X99")
+    mem_a = client.get("/api/v1/memory/search", params={"q": "X99"}, headers=hdr_a).json()
+    mem_b = client.get("/api/v1/memory/search", params={"q": "X99"}, headers=hdr_b).json()
+    mem_b_probe = client.get(
+        "/api/v1/memory/search",
+        params={"q": "X99", "namespace": f"{uid_a}:user_notes"},
+        headers=hdr_b,
+    ).json()
+    assert len(mem_a["hits"]) >= 1
+    assert len(mem_b["hits"]) == 0
+    assert len(mem_b_probe["hits"]) == 0
+
+    # 5. Per-user vs global atomic quota enforcement
+    q1 = db.reserve_quota_slot("groq", "test-model", 100, user_id=uid_a, user_max_rpm=2, max_rpm=50)
+    q2 = db.reserve_quota_slot("groq", "test-model", 100, user_id=uid_a, user_max_rpm=2, max_rpm=50)
+    q3 = db.reserve_quota_slot("groq", "test-model", 100, user_id=uid_a, user_max_rpm=2, max_rpm=50)
+    qb = db.reserve_quota_slot("groq", "test-model", 100, user_id=uid_b, user_max_rpm=2, max_rpm=50)
+    assert q1[0] is True and q2[0] is True
+    assert q3[0] is False and q3[1]["user_minute_requests"] == 2 and q3[1]["user_max_rpm"] == 2
+    assert qb[0] is True
+
+    # 6. Sliding-window rate limiting on auth endpoint returns 429 + Retry-After
+    saw_429 = False
+    for _ in range(20):
+        resp = client.post(
+            "/api/v1/auth/login",
+            json={"email": email_a, "password": "wrong-password-1"},
+            headers={"X-Forwarded-For": "198.51.100.77"},
+        )
+        if resp.status_code == 429:
+            assert "retry-after" in {k.lower() for k in resp.headers.keys()}
+            saw_429 = True
+            break
+    assert saw_429 is True
+
+    # 7. Google API Limited-Use compliance check for external AI providers
+    monkeypatch.setenv("MILO_PROVIDER_NO_TRAINING_CONFIRMED", "false")
+    ok_ext, reason_ext = verify_provider_mailbox_compliance("groq", settings)
+    ok_loc, _ = verify_provider_mailbox_compliance("ollama", settings)
+    assert ok_ext is False and "MILO_PROVIDER_NO_TRAINING_CONFIRMED" in reason_ext
+    assert ok_loc is True
+    monkeypatch.setenv("MILO_PROVIDER_NO_TRAINING_CONFIRMED", "true")
+    assert verify_provider_mailbox_compliance("groq", settings)[0] is True
+
+    # 8. Multimodal vision image_url formatting inside orchestrator when supports_vision=True
+    captured_msgs: list[Any] = []
+
+    class _MockVisionAI:
+        def capabilities(self):
+            return ProviderCapabilities(
+                provider_name="scripted-mock",
+                configured=True,
+                default_model="mock-vision",
+                fallback_model=None,
+                supports_streaming=True,
+                supports_tool_calling=False,
+                supports_vision=True,
+                vision_model="mock-vision",
+            )
+
+        async def stream_chat(self, messages, **_kwargs):
+            captured_msgs.extend(messages)
+            yield AIStreamEvent(kind="delta", text="Seen screenshot cleanly.")
+            yield AIStreamEvent(kind="done", finish_reason="stop", model_used="mock-vision")
+
+    orig_ai = orchestrator.ai
+    orchestrator.ai = _MockVisionAI()
+    try:
+        async def _collect():
+            events = []
+            async for ev in orchestrator.stream_turn(
+                conversation_id=None,
+                user_message="What is shown in this screenshot?",
+                screenshot_attached=True,
+                screenshot_data_url="data:image/jpeg;base64,/9j/4AAQSkZJRg==",
+                user_id=uid_a,
+            ):
+                events.append(ev)
+            return events
+
+        asyncio.run(_collect())
+    finally:
+        orchestrator.ai = orig_ai
+
+    user_msgs = [m for m in captured_msgs if m.get("role") == "user"]
+    assert user_msgs and isinstance(user_msgs[-1]["content"], list)
+    assert any(
+        part.get("type") == "image_url"
+        and part["image_url"]["url"] == "data:image/jpeg;base64,/9j/4AAQSkZJRg=="
+        for part in user_msgs[-1]["content"]
+    )
+
+    # 9. Session logout revokes Bearer token & DELETE /api/v1/account wipes all user data
+    assert client.post("/api/v1/auth/logout", headers=hdr_b).status_code == 200
+    assert client.get("/api/v1/conversations", headers=hdr_b).status_code == 401
+
+    del_res = client.delete("/api/v1/account", headers=hdr_a)
+    assert del_res.status_code == 200
+    assert client.get("/api/v1/conversations", headers=hdr_a).status_code == 401
+    assert db.get_user_by_email(email_a) is None
+    assert not tok_path_a.exists()
+    assert not user_exports_dir(uid_a).exists() or not any(user_exports_dir(uid_a).iterdir())
+    assert orchestrator.memory.search(query="X99", limit=5, user_id=uid_a) == []
+
 

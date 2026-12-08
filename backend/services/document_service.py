@@ -25,6 +25,17 @@ EXPORTS_DIR.mkdir(parents=True, exist_ok=True)
 _compactor = ContextCompactor()
 
 
+def user_exports_dir(user_id: str = "local_default") -> Path:
+    if user_id == "local_default":
+        EXPORTS_DIR.mkdir(parents=True, exist_ok=True)
+        return EXPORTS_DIR
+    safe_uid = re.sub(r"[^a-zA-Z0-9_-]", "_", user_id)[:64] or "user"
+    target = (EXPORTS_DIR / safe_uid).resolve()
+    target.relative_to(EXPORTS_DIR.resolve())
+    target.mkdir(parents=True, exist_ok=True)
+    return target
+
+
 def extract_uploaded_document(filename: str, content_bytes: bytes) -> dict[str, Any]:
     """Extract clean text and structural stats from PDF, CSV, code/text, or image metadata."""
     safe_name = re.sub(r"[^a-zA-Z0-9._-]", "_", Path(filename).name)[:100] or "upload.txt"
@@ -108,14 +119,16 @@ def generate_briefing_document(
     title: str,
     content_markdown: str,
     fmt: str = "pdf",
+    user_id: str = "local_default",
 ) -> dict[str, Any]:
-    """Generate a downloadable Markdown or PDF briefing/prep report inside backend/data/exports."""
+    """Generate a downloadable Markdown or PDF briefing/prep report inside user-scoped exports."""
     slug = re.sub(r"[^a-zA-Z0-9_-]+", "_", title.strip().lower()).strip("_")[:48] or "milo_report"
     stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
     chosen_fmt = "md" if fmt.lower().strip() in ("md", "markdown") else "pdf"
     filename = f"{slug}_{stamp}.{chosen_fmt}"
-    out_path = (EXPORTS_DIR / filename).resolve()
-    out_path.relative_to(EXPORTS_DIR.resolve())
+    base_dir = user_exports_dir(user_id)
+    out_path = (base_dir / filename).resolve()
+    out_path.relative_to(base_dir.resolve())
 
     clean_md = sanitize_text(content_markdown)
 

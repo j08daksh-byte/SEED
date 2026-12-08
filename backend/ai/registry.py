@@ -45,6 +45,33 @@ def verify_free_tier_eligibility(provider_name: str, model_name: str) -> tuple[b
     return False, f"Unverified AI provider '{provider_name}' (fail-closed zero-spend policy)."
 
 
+def verify_provider_mailbox_compliance(provider_name: str, settings: Settings) -> tuple[bool, str]:
+    """
+    Enforce Google API Services User Data Policy (Limited Use):
+    Do not transmit restricted live Gmail data to external models unless
+    zero-retention / no-training compliance is explicitly satisfied.
+    """
+    p = (provider_name or "").lower().strip()
+    if p == "ollama":
+        base = os.getenv("OLLAMA_BASE_URL", "http://127.0.0.1:11434/v1")
+        host = (urlparse(base).hostname or "").lower()
+        if host in ("127.0.0.1", "localhost"):
+            return True, "Local loopback Ollama runtime (no external mailbox transmission)."
+        return False, "Non-loopback Ollama endpoint is not compliant for restricted Gmail data."
+
+    confirmed = os.getenv("MILO_PROVIDER_NO_TRAINING_CONFIRMED", "false").lower() in ("1", "true", "yes")
+    if p == "groq" and confirmed:
+        return True, "Groq API no-training / zero-retention compliance verified."
+    if p in ("openrouter", "cerebras") and confirmed:
+        return True, f"{p} API no-training compliance confirmed."
+
+    return (
+        False,
+        f"Google API Limited-Use compliance guard: external provider '{p}' cannot receive restricted live Gmail data "
+        "until MILO_PROVIDER_NO_TRAINING_CONFIRMED=true is verified (or switch to local Ollama / Demo Mode).",
+    )
+
+
 def get_ai_provider(settings: Settings) -> AIProvider:
     """Select the configured or best verified zero-spend AI provider."""
     requested = (settings.ai_provider or "auto").lower().strip()

@@ -10,7 +10,7 @@ from typing import Any, Optional
 from urllib.parse import urlencode
 
 from backend.db import Database
-from backend.services.document_service import EXPORTS_DIR
+from backend.services.document_service import user_exports_dir
 
 
 def parse_natural_datetime(raw_text: str, now_local: Optional[datetime] = None) -> tuple[str, datetime, bool]:
@@ -115,8 +115,9 @@ def prepare_calendar_event(
     when_text: str = "",
     duration_minutes: int = 30,
     notes: str = "",
+    user_id: str = "local_default",
 ) -> dict[str, Any]:
-    """Create a local reminder + downloadable .ics file + Google Calendar pre-fill link."""
+    """Create a user-isolated reminder + downloadable .ics file + Google Calendar pre-fill link."""
     parsed_title, start_dt, explicit = parse_natural_datetime(when_text or title)
     final_title = title.strip() if title.strip() else parsed_title
     end_dt = start_dt + timedelta(minutes=max(15, min(duration_minutes, 240)))
@@ -125,7 +126,8 @@ def prepare_calendar_event(
     end_utc = end_dt.astimezone(timezone.utc)
     event_id = f"evt_{uuid.uuid4().hex[:10]}"
     ics_name = f"{event_id}.ics"
-    ics_path = (EXPORTS_DIR / ics_name).resolve()
+    base_dir = user_exports_dir(user_id)
+    ics_path = (base_dir / ics_name).resolve()
 
     ics_content = "\r\n".join(
         [
@@ -159,11 +161,12 @@ def prepare_calendar_event(
     with db.connect() as conn:
         conn.execute(
             """
-            INSERT INTO reminders (id, title, start_iso, end_iso, notes, ics_filename, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO reminders (id, user_id, title, start_iso, end_iso, notes, ics_filename, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 event_id,
+                user_id,
                 final_title,
                 start_dt.isoformat(),
                 end_dt.isoformat(),

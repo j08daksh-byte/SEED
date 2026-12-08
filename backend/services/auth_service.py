@@ -18,6 +18,8 @@ class AuthenticatedUser:
     user_id: str
     email: str
     auth_mode: str  # "local_token" | "user_bearer"
+    jti: str = ""
+    exp: int = 0
 
 
 def hash_password(password: str, salt: Optional[str] = None) -> str:
@@ -101,8 +103,10 @@ def verify_session_token(token: str, secret: str) -> Optional[AuthenticatedUser]
             return None
         sub = str(payload.get("sub") or "").strip()
         email = str(payload.get("email") or "").strip()
+        jti = str(payload.get("jti") or "").strip()
+        exp = int(payload.get("exp") or 0)
         if not sub:
             return None
-        return AuthenticatedUser(user_id=sub, email=email, auth_mode="user_bearer")
+        return AuthenticatedUser(user_id=sub, email=email, auth_mode="user_bearer", jti=jti, exp=exp)
     except Exception:
         return None
