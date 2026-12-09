@@ -244,7 +244,6 @@ class GroqProvider(AIProvider):
             "temperature": temperature,
             "max_tokens": bounded_tokens,
             "stream": True,
-            "stream_options": {"include_usage": True},
         }
         if tools:
             kwargs["tools"] = tools
@@ -254,7 +253,7 @@ class GroqProvider(AIProvider):
             async with self._client() as client:
                 stream = await client.chat.completions.create(**kwargs)
                 async for chunk in stream:
-                    u_obj = getattr(chunk, "usage", None)
+                    u_obj = getattr(chunk, "usage", None) or getattr(getattr(chunk, "x_groq", None), "usage", None)
                     if u_obj is not None and getattr(u_obj, "total_tokens", None):
                         usage_tokens = int(u_obj.total_tokens)
                     choices = getattr(chunk, "choices", None) or []

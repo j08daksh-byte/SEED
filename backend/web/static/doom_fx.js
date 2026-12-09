@@ -40,11 +40,11 @@
   let lastBoltTs = 0;
 
   function spawnLightning(x1, y1, x2, y2, intense = false) {
-    const segs = intense ? 7 : 5;
+    const segs = intense ? 8 : 6;
     const pts = [{ x: x1, y: y1 }];
     const dx = x2 - x1;
     const dy = y2 - y1;
-    const spread = Math.min(18, Math.hypot(dx, dy) * 0.28 + (intense ? 8 : 3));
+    const spread = Math.min(22, Math.hypot(dx, dy) * 0.34 + (intense ? 10 : 4));
     for (let i = 1; i < segs; i++) {
       const t = i / segs;
       pts.push({
@@ -56,17 +56,17 @@
     bolts.push({
       pts,
       life: 1.0,
-      decay: intense ? 0.045 : 0.075,
-      gold: Math.random() < 0.28,
-      width: intense ? 1.5 : 1.05
+      decay: intense ? 0.036 : 0.058,
+      gold: Math.random() < 0.32,
+      width: intense ? 1.85 : 1.3
     });
   }
 
   function pulseAt(x, y) {
-    ripples.push({ x, y, r: 6, maxR: 58, life: 1.0, rot: Math.random() * Math.PI });
-    for (let i = 0; i < 4; i++) {
-      const ang = (Math.PI * 2 * i) / 4 + Math.random() * 0.9;
-      const dist = 34 + Math.random() * 44;
+    ripples.push({ x, y, r: 6, maxR: 72, life: 1.0, rot: Math.random() * Math.PI });
+    for (let i = 0; i < 6; i++) {
+      const ang = (Math.PI * 2 * i) / 6 + Math.random() * 0.65;
+      const dist = 42 + Math.random() * 54;
       spawnLightning(x, y, x + Math.cos(ang) * dist, y + Math.sin(ang) * dist, true);
     }
   }
@@ -120,11 +120,11 @@
       ctx.moveTo(b.pts[0].x, b.pts[0].y);
       for (let k = 1; k < b.pts.length; k++) ctx.lineTo(b.pts[k].x, b.pts[k].y);
       ctx.strokeStyle = b.gold
-        ? `rgba(226, 194, 136, ${(b.life * 0.52).toFixed(3)})`
-        : `rgba(24, 210, 138, ${(b.life * 0.55).toFixed(3)})`;
+        ? `rgba(232, 200, 140, ${(b.life * 0.78).toFixed(3)})`
+        : `rgba(34, 230, 152, ${(b.life * 0.82).toFixed(3)})`;
       ctx.lineWidth = b.width;
-      ctx.shadowBlur = 8;
-      ctx.shadowColor = b.gold ? "rgba(226,194,136,0.45)" : "rgba(24,210,138,0.5)";
+      ctx.shadowBlur = 13;
+      ctx.shadowColor = b.gold ? "rgba(232,200,140,0.65)" : "rgba(24,225,148,0.72)";
       ctx.stroke();
       ctx.shadowBlur = 0;
     }

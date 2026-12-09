@@ -577,12 +577,31 @@ a:hover { text-decoration: underline; }
 }
 
 .msg-assistant {
-  background: rgba(10, 16, 14, 0.76);
-  backdrop-filter: blur(8px);
+  position: relative;
+  overflow: hidden;
+  background: rgba(10, 16, 14, 0.78);
+  backdrop-filter: blur(10px);
   border: 1px solid var(--steel);
   border-left: 2px solid var(--brass);
   border-radius: 6px;
   padding: 14px 18px;
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.32);
+}
+
+.msg-assistant::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: -100%;
+  width: 60%;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, var(--emerald-bright), var(--brass-bright), transparent);
+  animation: doomBeamSweep 2.4s ease-out 1;
+}
+
+@keyframes doomBeamSweep {
+  from { left: -60%; opacity: 0.9; }
+  to { left: 120%; opacity: 0; }
 }
 
 .doom-thinking {
