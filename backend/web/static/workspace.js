@@ -255,16 +255,15 @@ async function bootstrap() {
 }
 
 function updateQuotaBadge(q) {
-  const reqLim = Number(q?.user_max_rpd || q?.daily_request_limit || 800);
-  const reqUsed = Number(q?.user_day_requests || 0);
-  const tokLim = Number(q?.user_max_tpd || q?.daily_token_limit || 160000);
-  const tokUsed = Number(q?.user_day_tokens || 0);
+  const reqLim = Number(q?.max_rpd || q?.user_max_rpd || q?.daily_request_limit || 800);
+  const reqUsed = Math.max(Number(q?.day_requests || 0), Number(q?.user_day_requests || 0));
+  const tokLim = Number(q?.max_tpd || q?.user_max_tpd || q?.daily_token_limit || 160000);
+  const tokUsed = Math.max(Number(q?.day_tokens || 0), Number(q?.user_day_tokens || 0));
   const remTok = Math.max(0, tokLim - tokUsed);
   const remReq = Math.max(0, reqLim - reqUsed);
-  const fmtTok = remTok >= 1000 ? `${Math.round(remTok / 1000)}K left` : `${remTok} left`;
-  if (el.acquiredLeft) el.acquiredLeft.textContent = fmtTok;
+  if (el.acquiredLeft) el.acquiredLeft.textContent = `${remTok.toLocaleString()}`;
   if (el.acquiredPill) {
-    el.acquiredPill.title = `${remTok.toLocaleString()} / ${tokLim.toLocaleString()} daily tokens left · ${remReq} / ${reqLim} requests remaining`;
+    el.acquiredPill.title = `${remTok.toLocaleString()} / ${tokLim.toLocaleString()} daily tokens remaining (${tokUsed.toLocaleString()} used) · ${remReq} / ${reqLim} requests remaining`;
   }
 }
 

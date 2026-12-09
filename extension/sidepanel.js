@@ -315,19 +315,19 @@ async function refreshBackendStatus() {
       : "GROQ_API_KEY missing. Enter it below to activate AI responses.";
     const quota = cfg.quota;
     if (quota) {
-      const tokMax = Number(quota.user_max_tpd || 160000);
-      const tokRem = Math.max(0, tokMax - Number(quota.user_day_tokens || 0));
+      const tokMax = Number(quota.max_tpd || quota.user_max_tpd || 160000);
+      const tokUsed = Math.max(Number(quota.day_tokens || 0), Number(quota.user_day_tokens || 0));
+      const tokRem = Math.max(0, tokMax - tokUsed);
       const reqUsed = Number(quota.user_day_requests || 0);
       const willPts = 1000 + reqUsed * 25;
-      const fmtTok = tokRem >= 1000 ? `${Math.round(tokRem / 1000)}K` : `${tokRem}`;
       if (el.statusWill) {
-        el.statusWill.textContent = `⟡ ${willPts.toLocaleString()} · ${fmtTok}`;
-        el.statusWill.title = `${tokRem.toLocaleString()} / ${tokMax.toLocaleString()} daily tokens left`;
+        el.statusWill.textContent = `⟡ ${willPts.toLocaleString()} · ${tokRem.toLocaleString()}`;
+        el.statusWill.title = `${tokRem.toLocaleString()} / ${tokMax.toLocaleString()} daily tokens remaining (${tokUsed.toLocaleString()} used)`;
       }
       if (el.setQuotaNote) {
         el.setQuotaNote.textContent =
-          `Quota: ${quota.user_day_tokens.toLocaleString()} / ${quota.user_max_tpd.toLocaleString()} est. tokens ` +
-          `(${quota.user_day_requests}/${quota.user_max_rpd} reqs) · Resets ${quota.next_daily_reset_utc} (in ${quota.daily_reset_in})`;
+          `Quota: ${tokUsed.toLocaleString()} / ${tokMax.toLocaleString()} est. tokens ` +
+          `(${quota.day_requests || quota.user_day_requests}/${quota.max_rpd || quota.user_max_rpd} reqs) · Resets ${quota.next_daily_reset_utc} (in ${quota.daily_reset_in})`;
       }
     }
     if (ai.default_model) {

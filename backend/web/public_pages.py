@@ -169,10 +169,10 @@ def render_landing_page(public_base_url: str) -> str:
       </nav>
 
       <div class="topbar-right">
-        <div id="acquiredPill" class="acquired-pill" title="Session Willpower &amp; Remaining Daily Token Allowance">
+        <div id="acquiredPill" class="acquired-pill" title="Session Willpower &amp; Exact Remaining Daily Tokens">
           <span>⟡ WILL</span>
           <span id="acquiredCount" class="acquired-num">1,000</span>
-          <span id="acquiredLeft" class="acquired-left">160K left</span>
+          <span id="acquiredLeft" class="acquired-left">—</span>
         </div>
         <button id="btnStatusChip" class="status-chip" type="button" title="Connection &amp; Auth">
           <span id="statusDot" class="dot"></span>
