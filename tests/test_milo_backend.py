@@ -1381,6 +1381,82 @@ def test_quota_reconciliation_zero_llm_degraded_and_local_gmail_separation(clien
     assert cards and cards[0]["type"] == "email_list" and cards[0]["is_demo"] is False
 
 
+def test_zero_token_command_fast_paths():
+    """Routine shopping prep, daily plan, task add, calendar prep, and pure inbox listing run with 0 LLM calls."""
+    import asyncio
+    import uuid
+    from backend.ai.base import AIProvider, AIStreamEvent, ProviderCapabilities
+    from backend.services.gmail_service import GmailService
+    from backend.services.orchestrator import ChatOrchestrator
+
+    u_fast = f"usr_fast_{uuid.uuid4().hex[:6]}"
+    prev_demo = db.get_setting("demo_mode")
+    db.set_setting("demo_mode", "true")
+    gmail = GmailService(settings, db)
+
+    class _SpyNoCallProvider(AIProvider):
+        def __init__(self):
+            self.calls = 0
+
+        def capabilities(self):
+            return ProviderCapabilities(
+                provider_name="scripted-mock",
+                default_model="openai/gpt-oss-20b",
+                fallback_model="qwen/qwen3.8-27b",
+                supports_streaming=True,
+                supports_tool_calling=True,
+                supports_vision=False,
+                configured=True,
+            )
+
+        async def list_models(self):
+            return []
+
+        async def stream_chat(self, *_args, **_kwargs):
+            self.calls += 1
+            yield AIStreamEvent(kind="text_delta", text="LLM_CALLED")
+            yield AIStreamEvent(kind="done", finish_reason="stop")
+
+    spy = _SpyNoCallProvider()
+    orch = ChatOrchestrator(settings, db, spy, gmail)
+
+    async def _run_turn(msg: str) -> list[str]:
+        return [ev async for ev in orch.stream_turn(conversation_id=None, user_message=msg, user_id=u_fast)]
+
+    # 1. Shopping prep
+    evs1 = "\n".join(asyncio.run(_run_turn("Amazon par ₹1500 ke andar best power bank find karo.")))
+    assert '"type": "navigator_open"' in evs1
+    assert '"model_used": "deterministic-local"' in evs1
+
+    # 2. Task add + Daily plan
+    evs2 = "\n".join(asyncio.run(_run_turn("Add task: Rehearse 8-minute hackathon demo")))
+    assert '"model_used": "deterministic-local"' in evs2
+    assert "Added **P" in evs2
+
+    evs3 = "\n".join(asyncio.run(_run_turn("Build my prioritized P0-P3 daily plan from saved tasks and schedule.")))
+    assert '"type": "daily_plan"' in evs3
+    assert '"model_used": "deterministic-local"' in evs3
+
+    # 3. Calendar reminder prep
+    evs4 = "\n".join(asyncio.run(_run_turn("Schedule meeting: Hackathon Finale at 6:45 PM")))
+    assert '"type": "calendar_event"' in evs4
+    assert '"model_used": "deterministic-local"' in evs4
+
+    # 4. Pure inbox listing
+    evs5 = "\n".join(asyncio.run(_run_turn("check my inbox")))
+    assert '"type": "email_list"' in evs5
+    assert '"model_used": "deterministic-local"' in evs5
+
+    assert spy.calls == 0
+
+    # 5. Summary request MUST still route to AI instead of fast-path
+    evs6 = "\n".join(asyncio.run(_run_turn("Mere demo inbox mein unread ya important emails search karo and short Hinglish summary do.")))
+    assert spy.calls == 1
+    assert '"model_used": "deterministic-local"' not in evs6
+    db.set_setting("demo_mode", prev_demo or "false")
+
+
+
 
 
 

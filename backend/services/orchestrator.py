@@ -667,6 +667,56 @@ class ChatOrchestrator:
             )
             return
 
+        # Zero-token deterministic command fast-path (when no page or document context is attached)
+        if not page_context and not attached_document:
+            fast_res = self._try_zero_token_command_fast_path(cleaned_msg, user_id=user_id)
+            if fast_res is not None:
+                reply, f_cards, f_sources, f_tools = fast_res
+                yield _sse("status", {"stage": "fast_path", "label": "Instant local execution (0 AI tokens)"})
+                for card in f_cards:
+                    yield _sse("card", card)
+                yield _sse("delta", {"text": reply})
+                used_tools = [t["name"] for t in f_tools]
+                succeeded_tools = [t["name"] for t in f_tools if t.get("ok")]
+                elapsed_ms = max(1, int((time.perf_counter() - t_start) * 1000))
+                manual_saved = max(1, len(succeeded_tools) + len(f_cards))
+                mission_control = _build_mission_control(
+                    objective=user_message,
+                    status="verified",
+                    tool_outcomes=f_tools,
+                    collected_sources=f_sources,
+                    collected_cards=f_cards,
+                    elapsed_ms=elapsed_ms,
+                    estimated_manual_steps_saved=manual_saved,
+                    has_page=False,
+                    has_doc=False,
+                )
+                self.db.add_message(
+                    conv_id,
+                    "assistant",
+                    reply,
+                    tool_calls=[{"name": t} for t in used_tools],
+                    cards=f_cards,
+                    sources=f_sources,
+                )
+                yield _sse("suggestions", {"items": _compute_followup_chips(False, used_tools, f_cards, user_message)})
+                yield _sse(
+                    "done",
+                    {
+                        "conversation_id": conv_id,
+                        "model_used": "deterministic-local",
+                        "used_tools": used_tools,
+                        "succeeded_tools": succeeded_tools,
+                        "failed_or_blocked_tools": [],
+                        "cards_count": len(f_cards),
+                        "sources": f_sources,
+                        "elapsed_ms": elapsed_ms,
+                        "estimated_manual_steps_saved": manual_saved,
+                        "mission_control": mission_control,
+                    },
+                )
+                return
+
         # Sanitize page context if present and index into user-scoped local FTS5 memory
         sanitized_page = sanitize_page_context(page_context)
         if sanitized_page and sanitized_page.url:
@@ -1803,3 +1853,135 @@ class ChatOrchestrator:
                 tools_meta.append({"name": "memory_search", "permission_level": "READ_ONLY", "ok": True, "summary": f"Found {len(hits)} local note(s)"})
 
         return "\n\n".join(text_parts), cards, sources, tools_meta
+
+    def _try_zero_token_command_fast_path(
+        self,
+        cleaned_msg: str,
+        user_id: str = "local_default",
+    ) -> Optional[tuple[str, list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]]:
+        """Execute routine single-intent commands locally with 0 LLM tokens."""
+        lower = cleaned_msg.lower()
+
+        # 1. Pure shopping/search link preparation (Amazon / Flipkart)
+        shop_disqualifiers = (
+            "email", "mail", "draft", "reply", "pdf", "resume", "linkedin",
+            "summarize", "summary", "explain", "compare with", "write", "plan", "schedule",
+        )
+        if (
+            any(k in lower for k in ("amazon", "flipkart"))
+            and any(k in lower for k in ("find", "search", "dhundo", "dikhao", "under", "ke andar", "budget", "best", "show", "open", "kharid", "buy"))
+            and not any(d in lower for d in shop_disqualifiers)
+        ):
+            parsed = parse_navigation_intent(cleaned_msg)
+            card = {
+                "type": "navigator_open",
+                "site_name": parsed.site_name,
+                "site_domain": parsed.site_domain,
+                "query": parsed.query,
+                "max_budget": parsed.max_budget,
+                "currency": parsed.currency,
+                "url": parsed.search_url,
+                "note": parsed.note,
+            }
+            sources = [{"title": f"{parsed.site_name} Search", "url": parsed.search_url}]
+            tools_meta = [{
+                "name": "navigator_prepare_search",
+                "permission_level": "READ_ONLY",
+                "ok": True,
+                "summary": f"Prepared {parsed.site_name} search URL (0 AI tokens)",
+            }]
+            budget_txt = f" (budget {parsed.currency} {parsed.max_budget})" if parsed.max_budget else ""
+            if any(h in lower for h in ("karo", "dikhao", "dhundo", "andar", "chahiye", "batao")):
+                reply = f"**{parsed.site_name}** par `{parsed.query}`{budget_txt} ke liye search ready hai. Neeche **Open & Research** par click karein — live listings capture karke compare kar dunga."
+            else:
+                reply = f"Prepared **{parsed.site_name}** search for `{parsed.query}`{budget_txt}. Click **Open & Research** below to open it and compare live results."
+            return reply, [card], sources, tools_meta
+
+        # 2. Pure daily prioritized execution plan
+        plan_disqualifiers = ("email", "mail", "pdf", "resume", "amazon", "flipkart", "linkedin", "page", "write", "draft")
+        if (
+            any(p in lower for p in ("daily plan", "prioritized p0-p3", "my schedule", "my tasks", "aaj ka plan", "today's plan", "todays plan"))
+            and not any(d in lower for d in plan_disqualifiers)
+        ):
+            plan = build_daily_execution_plan(self.db, user_id=user_id)
+            card = {"type": "daily_plan", **plan}
+            tools_meta = [{
+                "name": "task_daily_plan",
+                "permission_level": "READ_ONLY",
+                "ok": True,
+                "summary": f"Planned {len(plan['scheduled_blocks'])} task(s) locally",
+            }]
+            reply = f"Built your prioritized daily schedule with **{len(plan['scheduled_blocks'])}** task block(s) for {plan['date']}."
+            return reply, [card], [], tools_meta
+
+        # 3. Pure task add ("add task: ..." / "create task ...")
+        m_task = re.match(r"^(?:add|create)\s+task\s*[:\-]?\s+(.+)$", cleaned_msg, re.I)
+        if m_task:
+            raw_task = m_task.group(1).strip()
+            if raw_task:
+                created = add_task(db=self.db, raw_text=raw_task, user_id=user_id)
+                tools_meta = [{
+                    "name": "task_add",
+                    "permission_level": "READ_ONLY",
+                    "ok": True,
+                    "summary": f"Added {created['priority']} task locally",
+                }]
+                reply = f"Added **{created['priority']}** task: _{created['title']}_ ({created['duration_minutes']} min)."
+                return reply, [], [], tools_meta
+
+        # 4. Pure calendar / reminder card ("schedule meeting ..." / "remind me to ...")
+        m_cal = re.match(r"^(?:schedule\s+(?:a\s+)?meeting|remind\s+me\s+to)\s*[:\-]?\s+(.+)$", cleaned_msg, re.I)
+        if m_cal:
+            raw_cal = m_cal.group(1).strip()
+            if raw_cal:
+                ev = prepare_calendar_event(
+                    db=self.db,
+                    title=raw_cal[:90],
+                    when_text=raw_cal,
+                    duration_minutes=30,
+                    user_id=user_id,
+                )
+                card = {"type": "calendar_event", **ev}
+                tools_meta = [{
+                    "name": "calendar_prepare_event",
+                    "permission_level": "READ_ONLY",
+                    "ok": True,
+                    "summary": f"Prepared calendar card for {ev['title'][:40]}",
+                }]
+                when_lbl = ev.get("start_iso") or raw_cal
+                reply = f"Prepared calendar reminder for **{ev['title']}** ({when_lbl}). Click **Open Google Calendar** below to save it."
+                return reply, [card], [], tools_meta
+
+        # 5. Pure inbox / unread list view (never intercepts summarize/draft/reply/search-with-analysis)
+        inbox_triggers = (
+            "inbox", "unread email", "unread mail", "recent email", "recent mail",
+            "check mail", "check email", "emails dikhao", "mail dikhao",
+        )
+        inbox_ai_keywords = (
+            "summary", "summarize", "summarise", "draft", "reply", "write",
+            "deadline", "extract", "explain", "bhejo", "likho", "important",
+            "analyze", "action item", "send", "archive", "mark", "from ",
+        )
+        if any(t in lower for t in inbox_triggers) and not any(k in lower for k in inbox_ai_keywords):
+            gmail_status = self.gmail.get_status(user_id=user_id)
+            if gmail_status.get("connected") or gmail_status.get("demo_mode"):
+                query = "is:unread" if "unread" in lower else "in:inbox"
+                res = self.gmail.search_messages(query=query, max_results=6, user_id=user_id)
+                items = res.get("results", [])[:6]
+                card = {
+                    "type": "email_list",
+                    "is_demo": bool(res.get("is_demo")),
+                    "query": query,
+                    "items": items,
+                }
+                tools_meta = [{
+                    "name": "gmail_search",
+                    "permission_level": "READ_ONLY",
+                    "ok": True,
+                    "summary": f"Loaded {len(items)} thread(s) locally (0 AI tokens)",
+                }]
+                mode_lbl = "Demo Inbox" if res.get("is_demo") else "Gmail"
+                reply = f"Loaded **{len(items)}** {mode_lbl} thread(s) locally (0 AI tokens). Click **Summarize & Deadlines** or **Draft Reply** on any email when you need AI assistance."
+                return reply, [card], [], tools_meta
+
+        return None
