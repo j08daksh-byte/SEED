@@ -44,6 +44,7 @@ const el = {
   btnCapabilities: document.getElementById("btnCapabilities"),
   btnHistory: document.getElementById("btnHistory"),
   btnNewChat: document.getElementById("btnNewChat"),
+  btnOpenWeb: document.getElementById("btnOpenWeb"),
   btnSettings: document.getElementById("btnSettings"),
   drawerCapabilities: document.getElementById("drawerCapabilities"),
   drawerHistory: document.getElementById("drawerHistory"),
@@ -408,6 +409,24 @@ function renderAttachmentChips() {
   });
 }
 
+function syncLatestPageContext(page) {
+  if (!page || !state.backendOnline) return;
+  const payload = {
+    url: page.url || "",
+    title: page.title || "",
+    text: (page.text || "").slice(0, 6000),
+    selection: (page.selection || "").slice(0, 1500),
+    headings: Array.isArray(page.headings) ? page.headings.slice(0, 12) : [],
+    pageKind: page.pageKind || "webpage",
+    extractedItems: Array.isArray(page.extractedItems) ? page.extractedItems.slice(0, 8) : []
+  };
+  apiFetch("/api/v1/context/latest", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload)
+  }).catch(() => {});
+}
+
 async function captureActivePage() {
   const resp = await chrome.runtime.sendMessage({ type: "CAPTURE_ACTIVE_TAB" });
   if (resp?.ok) {
@@ -415,6 +434,7 @@ async function captureActivePage() {
     state.pendingOriginPattern = null;
     updateLensUI();
     hideBanner();
+    syncLatestPageContext(resp.page);
     return true;
   }
 
@@ -497,8 +517,9 @@ function createAssistantTurnContainer() {
   const bubble = document.createElement("div");
   bubble.className = "msg-assistant";
 
-  const progressStrip = document.createElement("div");
-  progressStrip.className = "progress-strip";
+  const liveStatus = document.createElement("div");
+  liveStatus.className = "live-status-line hidden";
+  liveStatus.innerHTML = `<span class="live-pulse-dot"></span><span class="live-status-text"></span>`;
 
   const contentDiv = document.createElement("div");
   contentDiv.className = "msg-content";
@@ -509,25 +530,25 @@ function createAssistantTurnContainer() {
 
   const speakBtn = document.createElement("button");
   speakBtn.className = "speak-btn hidden";
-  speakBtn.textContent = "🔊 Speak";
+  speakBtn.textContent = "Listen";
   speakBtn.addEventListener("click", () => {
     if (!("speechSynthesis" in window)) return;
     if (window.speechSynthesis.speaking) {
       window.speechSynthesis.cancel();
-      speakBtn.textContent = "🔊 Speak";
+      speakBtn.textContent = "Listen";
       return;
     }
     const clean = stripMarkdownForSpeech(contentDiv.innerText || "");
     if (!clean) return;
     const utter = new SpeechSynthesisUtterance(clean);
     utter.lang = el.langSelect.value === "hi" ? "hi-IN" : "en-IN";
-    utter.onend = () => { speakBtn.textContent = "🔊 Speak"; };
-    utter.onerror = () => { speakBtn.textContent = "🔊 Speak"; };
-    speakBtn.textContent = "⏹ Stop";
+    utter.onend = () => { speakBtn.textContent = "Listen"; };
+    utter.onerror = () => { speakBtn.textContent = "Listen"; };
+    speakBtn.textContent = "Stop";
     window.speechSynthesis.speak(utter);
   });
 
-  bubble.appendChild(progressStrip);
+  bubble.appendChild(liveStatus);
   bubble.appendChild(contentDiv);
   bubble.appendChild(speakBtn);
   bubble.appendChild(sourcesDiv);
@@ -541,19 +562,18 @@ function createAssistantTurnContainer() {
 
   el.chatFeed.appendChild(wrap);
   scrollToBottom();
-  return { wrap, progressStrip, contentDiv, sourcesDiv, cardsContainer };
+  return { wrap, liveStatus, contentDiv, sourcesDiv, cardsContainer };
 }
 
-function addOrUpdateStepPill(strip, key, label, status) {
-  let pill = strip.querySelector(`[data-step="${CSS.escape(key)}"]`);
-  if (!pill) {
-    pill = document.createElement("span");
-    pill.className = "step-pill";
-    pill.dataset.step = key;
-    strip.appendChild(pill);
+function setLiveStatus(liveStatusEl, label) {
+  if (!liveStatusEl) return;
+  if (!label) {
+    liveStatusEl.classList.add("hidden");
+    return;
   }
-  pill.className = `step-pill ${status}`;
-  pill.textContent = label;
+  const txt = liveStatusEl.querySelector(".live-status-text");
+  if (txt) txt.textContent = label;
+  liveStatusEl.classList.remove("hidden");
 }
 
 function renderActionCard(container, card) {
@@ -762,6 +782,7 @@ function renderActionCard(container, card) {
       }
       state.capturedPage = page;
       updateLensUI();
+      syncLatestPageContext(page);
       const compResp = await apiFetch("/api/v1/navigator/compare", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -1154,16 +1175,13 @@ async function sendMessage(overrideText = null, overridePageContext = undefined)
         if (eventName === "session") {
           state.conversationId = data.conversation_id;
         } else if (eventName === "status") {
-          addOrUpdateStepPill(turn.progressStrip, data.stage || "status", data.label, "running");
+          if (data.stage !== "fast_path") {
+            setLiveStatus(turn.liveStatus, data.label || "Working...");
+          }
         } else if (eventName === "tool_start") {
-          addOrUpdateStepPill(turn.progressStrip, data.id, `⚙ ${data.name}`, "running");
+          setLiveStatus(turn.liveStatus, `Running ${data.name.replace(/_/g, " ")}...`);
         } else if (eventName === "tool_result") {
-          addOrUpdateStepPill(
-            turn.progressStrip,
-            data.id,
-            `${data.ok ? "✓" : "!"} ${data.summary || data.name}`,
-            data.ok ? "done" : "running"
-          );
+          setLiveStatus(turn.liveStatus, data.summary || "Processing result...");
         } else if (eventName === "delta") {
           accumulatedText += data.text || "";
           turn.contentDiv.innerHTML = formatMarkdown(accumulatedText);
@@ -1172,12 +1190,13 @@ async function sendMessage(overrideText = null, overridePageContext = undefined)
           if (data.action_id) state.activePendingActionIds.push(data.action_id);
           renderActionCard(turn.cardsContainer, data);
         } else if (eventName === "cancelled") {
-          addOrUpdateStepPill(turn.progressStrip, "thinking", "⏹ Cancelled cleanly", "running");
+          setLiveStatus(turn.liveStatus, "");
           if (data.mission_control) renderMissionControlCard(turn.contentDiv.parentElement, data.mission_control, turn.cardsContainer);
         } else if (eventName === "suggestions") {
           renderSuggestions(data.items || []);
         } else if (eventName === "error") {
-          turn.contentDiv.innerHTML = `<p style="color:var(--red);"><strong>Recovery Notice:</strong> ${escapeHtml(data.message)}</p>`;
+          setLiveStatus(turn.liveStatus, "");
+          turn.contentDiv.innerHTML = `<p style="color:var(--red);"><strong>Notice:</strong> ${escapeHtml(data.message)}</p>`;
           if (data.recoverable && data.fallback_model) {
             const retryBtn = document.createElement("button");
             retryBtn.className = "btn-teal-sm";
@@ -1190,19 +1209,10 @@ async function sendMessage(overrideText = null, overridePageContext = undefined)
             turn.contentDiv.appendChild(retryBtn);
           }
         } else if (eventName === "done") {
-          const secLabel = typeof data.elapsed_ms === "number" ? ` · ${(data.elapsed_ms / 1000).toFixed(2)}s` : "";
-          addOrUpdateStepPill(turn.progressStrip, "thinking", `✓ ${data.model_used || "Done"}${secLabel}`, "done");
-          if (data.mission_control && (data.stage !== "fast_path" || (data.mission_control.steps || []).length > 0)) {
+          setLiveStatus(turn.liveStatus, "");
+          const hasMcSteps = Boolean(data.mission_control && Array.isArray(data.mission_control.steps) && data.mission_control.steps.length > 0);
+          if (hasMcSteps) {
             renderMissionControlCard(turn.contentDiv.parentElement, data.mission_control, turn.cardsContainer);
-          } else if (data.stage !== "fast_path" && ((data.succeeded_tools && data.succeeded_tools.length > 0) || (data.estimated_manual_steps_saved || 0) > 1)) {
-            const tBar = document.createElement("div");
-            tBar.className = "turn-telemetry";
-            const toolsCnt = (data.succeeded_tools || []).length;
-            const failCnt = (data.failed_or_blocked_tools || []).length;
-            const cardsCnt = data.cards_count || 0;
-            const savedCnt = data.estimated_manual_steps_saved || 0;
-            tBar.textContent = `Verified · ${toolsCnt} ok${failCnt ? ` (${failCnt} blocked)` : ""} · ${cardsCnt} card(s)${secLabel} · ~${savedCnt} est. steps saved`;
-            turn.contentDiv.parentElement?.appendChild(tBar);
           }
           const sources = data.sources || [];
           if (sources.length > 0) {
@@ -1227,8 +1237,8 @@ async function sendMessage(overrideText = null, overridePageContext = undefined)
       }
     }
   } catch (err) {
+    setLiveStatus(turn.liveStatus, "");
     if (err.name === "AbortError") {
-      addOrUpdateStepPill(turn.progressStrip, "thinking", "⏹ Stopped by user Kill Switch", "running");
       if (!accumulatedText.trim()) {
         turn.contentDiv.innerHTML = "<p class='muted'>Stopped mid-run. Any pending approval cards can be cancelled; already-confirmed external sends cannot be undone.</p>";
       }
@@ -1347,6 +1357,15 @@ function startNewChat() {
 }
 
 // Event Listeners
+el.btnOpenWeb?.addEventListener("click", () => {
+  const hash = RUNTIME_ENV !== "production" && state.apiToken ? `#pair=${encodeURIComponent(state.apiToken)}` : "";
+  const url = `${BACKEND_BASE}/${hash}`;
+  if (chrome?.tabs?.create) {
+    chrome.tabs.create({ url });
+  } else {
+    window.open(url, "_blank", "noopener,noreferrer");
+  }
+});
 el.btnCapturePage?.addEventListener("click", captureActivePage);
 el.btnScreenshot?.addEventListener("click", attachScreenshot);
 document.addEventListener("keydown", (e) => {

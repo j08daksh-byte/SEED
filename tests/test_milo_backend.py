@@ -1456,6 +1456,37 @@ def test_zero_token_command_fast_paths():
     db.set_setting("demo_mode", prev_demo or "false")
 
 
+def test_web_workspace_assets_context_sync_and_url_guard(client, auth_headers):
+    """Web Workspace assets serve cleanly, tab sync is user-isolated, and fetch-page blocks SSRF."""
+    css_resp = client.get("/web-assets/workspace.css")
+    js_resp = client.get("/web-assets/workspace.js")
+    assert css_resp.status_code == 200 and "--emerald" in css_resp.text
+    assert js_resp.status_code == 200 and "consumeHashPair" in js_resp.text
+
+    home = client.get("/")
+    assert home.status_code == 200 and 'id="viewWorkspace"' in home.text and 'id="viewSpec"' in home.text
+
+    # Extension <-> Web tab context sync round-trip
+    sync_resp = client.post(
+        "/api/v1/context/latest",
+        headers=auth_headers,
+        json={"url": "https://example.com/job", "title": "Staff Engineer", "text": "Python & AI", "headings": ["Role"]},
+    )
+    assert sync_resp.status_code == 200 and sync_resp.json()["synced"] is True
+
+    get_resp = client.get("/api/v1/context/latest", headers=auth_headers)
+    assert get_resp.status_code == 200 and get_resp.json()["context"]["title"] == "Staff Engineer"
+
+    del_resp = client.delete("/api/v1/context/latest", headers=auth_headers)
+    assert del_resp.status_code == 200 and client.get("/api/v1/context/latest", headers=auth_headers).json()["context"] is None
+
+    # Unauthenticated access blocked + SSRF guard on private/non-https hosts
+    assert client.get("/api/v1/context/latest").status_code == 401
+    assert client.post("/api/v1/navigator/fetch-page", headers=auth_headers, json={"url": "http://127.0.0.1:8788/ready"}).status_code == 400
+    assert client.post("/api/v1/navigator/fetch-page", headers=auth_headers, json={"url": "https://localhost/secret"}).status_code == 403
+
+
+
 
 
 

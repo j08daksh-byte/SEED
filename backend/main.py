@@ -4,20 +4,27 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import html as html_lib
+import ipaddress
 import json
 import re
 import secrets
 import shutil
+import socket
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
+from urllib.parse import urlparse
+
+import httpx
 
 from email.utils import parseaddr
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from backend.ai.registry import get_ai_provider
@@ -89,6 +96,10 @@ app.add_middleware(
     allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
     allow_headers=["Content-Type", "X-MILO-Token", "Authorization"],
 )
+
+_WEB_STATIC_DIR = Path(__file__).resolve().parent / "web" / "static"
+if _WEB_STATIC_DIR.is_dir():
+    app.mount("/web-assets", StaticFiles(directory=str(_WEB_STATIC_DIR)), name="web-assets")
 
 
 def _client_ip(request: Request) -> str:
@@ -207,6 +218,20 @@ class NavigatorCompareRequest(BaseModel):
     items: list[dict[str, Any]]
     max_budget: Optional[int] = None
     source_url: str = ""
+
+
+class PageContextSyncRequest(BaseModel):
+    url: str = ""
+    title: str = ""
+    text: str = ""
+    selection: str = ""
+    headings: list[str] = Field(default_factory=list)
+    pageKind: str = "webpage"
+    extractedItems: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class NavigatorFetchPageRequest(BaseModel):
+    url: str = Field(..., min_length=8, max_length=2000)
 
 
 # --- Public Website, Legal & Health Routes ---
@@ -866,3 +891,102 @@ def navigator_compare(body: NavigatorCompareRequest) -> dict[str, Any]:
         max_budget=body.max_budget,
         source_url=body.source_url,
     )
+
+
+# --- Cross-Surface Tab Context Sync (Extension <-> Web Workspace) ---
+@app.post("/api/v1/context/latest")
+def save_latest_context(
+    body: PageContextSyncRequest,
+    user: AuthenticatedUser = Depends(require_auth),
+) -> dict[str, Any]:
+    payload = {
+        "url": body.url[:2000],
+        "title": body.title[:300],
+        "text": body.text[:8000],
+        "selection": body.selection[:2000],
+        "headings": [str(h)[:180] for h in body.headings[:15]],
+        "pageKind": body.pageKind[:40] or "webpage",
+        "extractedItems": body.extractedItems[:10],
+        "synced_at": datetime.now(timezone.utc).isoformat(),
+    }
+    db.set_user_setting(user.user_id, "latest_page_context", json.dumps(payload, ensure_ascii=False))
+    return {"synced": True, "url": payload["url"], "title": payload["title"], "synced_at": payload["synced_at"]}
+
+
+@app.get("/api/v1/context/latest")
+def get_latest_context(user: AuthenticatedUser = Depends(require_auth)) -> dict[str, Any]:
+    raw = db.get_user_setting(user.user_id, "latest_page_context")
+    if not raw:
+        return {"context": None}
+    try:
+        return {"context": json.loads(raw)}
+    except Exception:
+        return {"context": None}
+
+
+@app.delete("/api/v1/context/latest")
+def clear_latest_context(user: AuthenticatedUser = Depends(require_auth)) -> dict[str, Any]:
+    db.set_user_setting(user.user_id, "latest_page_context", "")
+    return {"cleared": True}
+
+
+def _assert_safe_public_url(raw_url: str) -> str:
+    parsed = urlparse(raw_url.strip())
+    if parsed.scheme != "https" or not parsed.netloc:
+        raise HTTPException(status_code=400, detail="Only public https:// URLs are supported.")
+    host = (parsed.hostname or "").lower()
+    if not host or host in ("localhost", "127.0.0.1", "0.0.0.0", "::1") or host.endswith(".local"):
+        raise HTTPException(status_code=403, detail="Local or internal hosts cannot be fetched.")
+    try:
+        addrs = socket.getaddrinfo(host, None)
+        for addr in addrs:
+            ip = ipaddress.ip_address(addr[4][0])
+            if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast:
+                raise HTTPException(status_code=403, detail="Private network addresses are blocked.")
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Could not resolve hostname: {exc}") from exc
+    return parsed.geturl()
+
+
+@app.post("/api/v1/navigator/fetch-page")
+async def navigator_fetch_page(
+    body: NavigatorFetchPageRequest,
+    user: AuthenticatedUser = Depends(require_auth),
+) -> dict[str, Any]:
+    _enforce_rate_limit(f"fetch:{user.user_id}", max_requests=15, window_seconds=60.0)
+    safe_url = _assert_safe_public_url(body.url)
+    try:
+        async with httpx.AsyncClient(timeout=12.0, follow_redirects=True, max_redirects=3) as client:
+            resp = await client.get(safe_url, headers={"User-Agent": "MILO-Companion/1.1"})
+            if resp.status_code >= 400:
+                raise HTTPException(status_code=502, detail=f"Remote site returned HTTP {resp.status_code}.")
+            final_url = _assert_safe_public_url(str(resp.url))
+            raw_html = resp.text[:250_000]
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Failed to fetch page: {exc}") from exc
+
+    m_title = re.search(r"<title[^>]*>([\s\S]*?)</title>", raw_html, flags=re.I)
+    title = html_lib.unescape(re.sub(r"\s+", " ", m_title.group(1))).strip()[:240] if m_title else final_url
+    headings = [
+        html_lib.unescape(re.sub(r"<[^>]+>|\s+", " ", h)).strip()[:140]
+        for h in re.findall(r"<h[1-3][^>]*>([\s\S]*?)</h[1-3]>", raw_html, flags=re.I)[:12]
+    ]
+    headings = [h for h in headings if h]
+    cleaned = re.sub(r"<(script|style|noscript|svg)[^>]*>[\s\S]*?</\1>", " ", raw_html, flags=re.I)
+    cleaned = html_lib.unescape(re.sub(r"<[^>]+>", " ", cleaned))
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()[:7500]
+    page = {
+        "url": final_url,
+        "title": title,
+        "text": cleaned,
+        "selection": "",
+        "headings": headings,
+        "pageKind": "webpage",
+        "extractedItems": [],
+    }
+    db.set_user_setting(user.user_id, "latest_page_context", json.dumps({**page, "synced_at": datetime.now(timezone.utc).isoformat()}, ensure_ascii=False))
+    return {"ok": True, "page": page}
