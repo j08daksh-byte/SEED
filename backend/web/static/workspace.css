@@ -741,9 +741,19 @@ a:hover { text-decoration: underline; }
   animation: spinSlow 2s linear infinite;
 }
 
-.prose-body p { margin: 0 0 10px; }
+.prose-body { line-height: 1.68; font-size: 14px; }
+.prose-body p { margin: 0 0 11px; }
 .prose-body p:last-child { margin-bottom: 0; }
-.prose-body ul, .prose-body ol { margin: 6px 0 10px; padding-left: 20px; }
+.prose-body ul, .prose-body ol { margin: 6px 0 12px; padding-left: 22px; }
+.prose-body li { margin-bottom: 5px; }
+.prose-body .md-h { margin: 14px 0 6px; font-size: 15px; font-weight: 700; color: var(--brass-bright); letter-spacing: 0.01em; }
+.prose-body .md-h4 { margin: 11px 0 5px; font-size: 13.5px; font-weight: 700; color: var(--emerald-bright); }
+.prose-body .md-quote { margin: 8px 0 10px; padding: 6px 12px; border-left: 2px solid var(--emerald-bright); background: rgba(255, 255, 255, 0.03); color: var(--text-muted); border-radius: 0 4px 4px 0; }
+.prose-body .md-hr { border: none; border-top: 1px solid var(--steel); margin: 12px 0; }
+.prose-body .md-table-wrap { overflow-x: auto; margin: 10px 0; }
+.prose-body .md-table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+.prose-body .md-table th, .prose-body .md-table td { padding: 7px 10px; border: 1px solid var(--steel); text-align: left; }
+.prose-body .md-table th { background: rgba(255, 255, 255, 0.04); color: var(--brass-bright); font-weight: 600; }
 .prose-body code { font-family: var(--font-mono); font-size: 12.5px; background: rgba(255, 255, 255, 0.06); padding: 1px 5px; border-radius: 4px; }
 .prose-body pre { background: #040706; border: 1px solid var(--steel); padding: 10px 12px; border-radius: 5px; overflow-x: auto; font-family: var(--font-mono); font-size: 12.5px; }
 

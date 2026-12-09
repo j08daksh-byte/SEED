@@ -89,8 +89,7 @@ function escapeHtml(str) {
     .replace(/'/g, "&#39;");
 }
 
-// Safe markdown-lite formatter (escapes all HTML first)
-function formatMarkdown(raw) {
+function buildMarkdownHtml(raw) {
   const escaped = escapeHtml(raw || "");
   const codeBlocks = [];
   let text = escaped.replace(/```([\s\S]*?)```/g, (_m, code) => {
@@ -101,37 +100,75 @@ function formatMarkdown(raw) {
 
   text = text.replace(/`([^`]+)`/g, "<code>$1</code>");
   text = text.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+  text = text.replace(/(^|[\s(])\*([^*\n]+)\*(?=[\s.,!?:;)]|$)/g, "$1<em>$2</em>");
   text = text.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
   text = text.replace(/(^|[\s(>])(https?:\/\/[^\s<)]+)/g, '$1<a href="$2" target="_blank" rel="noopener noreferrer">$2</a>');
 
   const lines = text.split("\n");
   const htmlParts = [];
-  let inList = false;
+  let listType = null;
+  let tableRows = [];
+
+  const closeList = () => {
+    if (listType) { htmlParts.push(`</${listType}>`); listType = null; }
+  };
+  const flushTable = () => {
+    if (!tableRows.length) return;
+    const rows = tableRows.filter((r) => !/^\|?[\s:-]+(?:\|[\s:-]+)+\|?$/.test(r.trim()));
+    if (rows.length) {
+      const parseCells = (r) => r.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map((c) => c.trim());
+      const head = parseCells(rows[0]);
+      const body = rows.slice(1);
+      htmlParts.push(`<div class="md-table-wrap"><table class="md-table"><thead><tr>${head.map((c) => `<th>${c}</th>`).join("")}</tr></thead><tbody>${body.map((r) => `<tr>${parseCells(r).map((c) => `<td>${c}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`);
+    }
+    tableRows = [];
+  };
+
   for (const line of lines) {
     const trimmed = line.trim();
-    if (/^[-*]\s+/.test(trimmed)) {
-      if (!inList) {
-        htmlParts.push("<ul>");
-        inList = true;
-      }
-      htmlParts.push(`<li>${trimmed.replace(/^[-*]\s+/, "")}</li>`);
+    if (/^\|.+\|$/.test(trimmed) || (trimmed.includes("|") && tableRows.length > 0 && /^[\|\s:-]/.test(trimmed))) {
+      closeList();
+      tableRows.push(trimmed);
+      continue;
+    }
+    flushTable();
+
+    if (/^---+$/.test(trimmed)) {
+      closeList();
+      htmlParts.push("<hr class='md-hr'/>");
+    } else if (/^#{1,2}\s+/.test(trimmed)) {
+      closeList();
+      htmlParts.push(`<h3 class="md-h">${trimmed.replace(/^#{1,2}\s+/, "")}</h3>`);
+    } else if (/^#{3,4}\s+/.test(trimmed)) {
+      closeList();
+      htmlParts.push(`<h4 class="md-h4">${trimmed.replace(/^#{3,4}\s+/, "")}</h4>`);
+    } else if (/^&gt;\s+/.test(trimmed)) {
+      closeList();
+      htmlParts.push(`<blockquote class="md-quote">${trimmed.replace(/^&gt;\s+/, "")}</blockquote>`);
+    } else if (/^[-*•]\s+/.test(trimmed)) {
+      if (listType !== "ul") { closeList(); htmlParts.push("<ul>"); listType = "ul"; }
+      htmlParts.push(`<li>${trimmed.replace(/^[-*•]\s+/, "")}</li>`);
+    } else if (/^\d+[.)]\s+/.test(trimmed)) {
+      if (listType !== "ol") { closeList(); htmlParts.push("<ol>"); listType = "ol"; }
+      htmlParts.push(`<li>${trimmed.replace(/^\d+[.)]\s+/, "")}</li>`);
     } else {
-      if (inList) {
-        htmlParts.push("</ul>");
-        inList = false;
-      }
-      if (trimmed) {
-        htmlParts.push(`<p>${line}</p>`);
-      }
+      closeList();
+      if (trimmed) htmlParts.push(`<p>${trimmed}</p>`);
     }
   }
-  if (inList) htmlParts.push("</ul>");
+  flushTable();
+  closeList();
 
   let joined = htmlParts.join("");
   codeBlocks.forEach((block, idx) => {
     joined = joined.replace(`@@CODEBLOCK_${idx}@@`, block);
   });
-  const html = joined || "<p></p>";
+  return joined || "<p></p>";
+}
+
+// Safe markdown formatter (escapes all HTML first)
+function formatMarkdown(raw) {
+  const html = buildMarkdownHtml(raw);
   if (typeof DOMPurify !== "undefined" && DOMPurify.sanitize) {
     return DOMPurify.sanitize(html, { USE_PROFILES: { html: true }, ADD_ATTR: ["target", "rel"] });
   }
@@ -1373,26 +1410,24 @@ function startNewChat() {
 }
 
 // Event Listeners
-el.btnOpenWeb?.addEventListener("click", () => {
-  const hash = RUNTIME_ENV !== "production" && state.apiToken ? `#pair=${encodeURIComponent(state.apiToken)}` : "";
-  const url = `${BACKEND_BASE}/${hash}`;
+function openFullWebSurface(extraParams = {}) {
+  if (state.capturedPage) syncLatestPageContext(state.capturedPage);
+  const params = new URLSearchParams();
+  if (RUNTIME_ENV !== "production" && state.apiToken) params.set("pair", state.apiToken);
+  if (state.conversationId) params.set("cid", state.conversationId);
+  if (state.capturedPage) params.set("attach", "1");
+  Object.entries(extraParams).forEach(([k, v]) => params.set(k, v));
+  const qs = params.toString();
+  const url = `${BACKEND_BASE}/${qs ? "#" + qs : ""}`;
   if (chrome?.tabs?.create) {
     chrome.tabs.create({ url });
   } else {
     window.open(url, "_blank", "noopener,noreferrer");
   }
-});
-el.statusWill?.addEventListener("click", () => {
-  const hash = RUNTIME_ENV !== "production" && state.apiToken
-    ? `#pair=${encodeURIComponent(state.apiToken)}&view=rewards`
-    : "#rewards";
-  const url = `${BACKEND_BASE}/${hash}`;
-  if (chrome?.tabs?.create) {
-    chrome.tabs.create({ url });
-  } else {
-    window.open(url, "_blank", "noopener,noreferrer");
-  }
-});
+}
+
+el.btnOpenWeb?.addEventListener("click", () => openFullWebSurface());
+el.statusWill?.addEventListener("click", () => openFullWebSurface({ view: "rewards" }));
 el.chatInput?.addEventListener("focus", () => el.miloAppRoot?.classList.add("casting"));
 el.chatInput?.addEventListener("blur", () => { if (!state.streaming) el.miloAppRoot?.classList.remove("casting"); });
 el.btnCapturePage?.addEventListener("click", captureActivePage);

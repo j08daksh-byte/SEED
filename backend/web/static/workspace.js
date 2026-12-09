@@ -20,6 +20,8 @@ const state = {
   bonusXp: Number(localStorage.getItem("milo_bonus_xp") || 0),
   claimedRewards: JSON.parse(localStorage.getItem("milo_claimed_rewards") || "[]"),
   initialView: "workspace",
+  initialConvId: null,
+  initialAttachPage: false,
   wheelAngle: 0,
   spinning: false
 };
@@ -28,19 +30,21 @@ function getAvailableXp() {
   return Math.max(0, state.acquiredScore + state.bonusXp - state.spentXp);
 }
 
-// Consume 1-click #pair= and #rewards fragment handoffs from Extension without touching HTTP logs
+// Consume 1-click #pair=, #cid=, #attach= and #rewards fragment handoffs from Extension
 (function consumeHashPair() {
   const h = window.location.hash || "";
-  if (h === "#rewards" || h.includes("view=rewards")) {
+  if (h === "#rewards") {
     state.initialView = "rewards";
-  }
-  if (h.startsWith("#pair=")) {
-    const raw = h.slice(6).split("&")[0];
-    const tok = decodeURIComponent(raw).trim();
+  } else if (h.length > 1) {
+    const params = new URLSearchParams(h.slice(1));
+    const tok = (params.get("pair") || "").trim();
     if (tok) {
       state.apiToken = tok;
       localStorage.setItem("milo_web_local_token", tok);
     }
+    if (params.get("cid")) state.initialConvId = params.get("cid").trim();
+    if (params.get("attach") === "1") state.initialAttachPage = true;
+    if (params.get("view") === "rewards") state.initialView = "rewards";
   }
   if (h) {
     history.replaceState(null, "", window.location.pathname + window.location.search);
@@ -186,25 +190,63 @@ function renderMd(raw) {
   });
   text = text.replace(/`([^`]+)`/g, "<code>$1</code>");
   text = text.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+  text = text.replace(/(^|[\s(])\*([^*\n]+)\*(?=[\s.,!?:;)]|$)/g, "$1<em>$2</em>");
   text = text.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
+
   const lines = text.split("\n");
   const out = [];
-  let inList = false;
+  let listType = null;
+  let tableRows = [];
+
+  const closeList = () => {
+    if (listType) { out.push(`</${listType}>`); listType = null; }
+  };
+  const flushTable = () => {
+    if (!tableRows.length) return;
+    const rows = tableRows.filter((r) => !/^\|?[\s:-]+(?:\|[\s:-]+)+\|?$/.test(r.trim()));
+    if (rows.length) {
+      const parseCells = (r) => r.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map((c) => c.trim());
+      const head = parseCells(rows[0]);
+      const body = rows.slice(1);
+      out.push(`<div class="md-table-wrap"><table class="md-table"><thead><tr>${head.map((c) => `<th>${c}</th>`).join("")}</tr></thead><tbody>${body.map((r) => `<tr>${parseCells(r).map((c) => `<td>${c}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`);
+    }
+    tableRows = [];
+  };
+
   for (const line of lines) {
     const trimmed = line.trim();
-    if (/^[-*]\s+/.test(trimmed)) {
-      if (!inList) { out.push("<ul>"); inList = true; }
-      out.push(`<li>${trimmed.replace(/^[-*]\s+/, "")}</li>`);
+    if (/^\|.+\|$/.test(trimmed) || (trimmed.includes("|") && tableRows.length > 0 && /^[\|\s:-]/.test(trimmed))) {
+      closeList();
+      tableRows.push(trimmed);
+      continue;
+    }
+    flushTable();
+
+    if (/^---+$/.test(trimmed)) {
+      closeList();
+      out.push("<hr class='md-hr'/>");
+    } else if (/^#{1,2}\s+/.test(trimmed)) {
+      closeList();
+      out.push(`<h3 class="md-h">${trimmed.replace(/^#{1,2}\s+/, "")}</h3>`);
+    } else if (/^#{3,4}\s+/.test(trimmed)) {
+      closeList();
+      out.push(`<h4 class="md-h4">${trimmed.replace(/^#{3,4}\s+/, "")}</h4>`);
+    } else if (/^&gt;\s+/.test(trimmed)) {
+      closeList();
+      out.push(`<blockquote class="md-quote">${trimmed.replace(/^&gt;\s+/, "")}</blockquote>`);
+    } else if (/^[-*•]\s+/.test(trimmed)) {
+      if (listType !== "ul") { closeList(); out.push("<ul>"); listType = "ul"; }
+      out.push(`<li>${trimmed.replace(/^[-*•]\s+/, "")}</li>`);
+    } else if (/^\d+[.)]\s+/.test(trimmed)) {
+      if (listType !== "ol") { closeList(); out.push("<ol>"); listType = "ol"; }
+      out.push(`<li>${trimmed.replace(/^\d+[.)]\s+/, "")}</li>`);
     } else {
-      if (inList) { out.push("</ul>"); inList = false; }
-      if (/^#{1,3}\s+/.test(trimmed)) {
-        out.push(`<p><strong>${trimmed.replace(/^#{1,3}\s+/, "")}</strong></p>`);
-      } else if (trimmed) {
-        out.push(`<p>${trimmed}</p>`);
-      }
+      closeList();
+      if (trimmed) out.push(`<p>${trimmed}</p>`);
     }
   }
-  if (inList) out.push("</ul>");
+  flushTable();
+  closeList();
   return out.join("").replace(/@@BLK_(\d+)@@/g, (_m, i) => blocks[Number(i)] || "");
 }
 
@@ -291,7 +333,11 @@ async function bootstrap() {
 
     updateQuotaBadge(cfg.quota || {});
 
-    await Promise.all([refreshHistory(), refreshSyncedContext(), syncAcquiredFromAudit()]);
+    await Promise.all([refreshHistory(), refreshSyncedContext(state.initialAttachPage), syncAcquiredFromAudit()]);
+    if (state.initialConvId) {
+      await loadThread(state.initialConvId);
+      state.initialConvId = null;
+    }
   } catch {
     state.online = false;
     el.statusDot.className = "dot err";

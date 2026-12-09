@@ -1888,7 +1888,7 @@ class ChatOrchestrator:
                 "name": "navigator_prepare_search",
                 "permission_level": "READ_ONLY",
                 "ok": True,
-                "summary": f"Prepared {parsed.site_name} search URL (0 AI tokens)",
+                "summary": f"Prepared {parsed.site_name} search URL",
             }]
             budget_txt = f" (budget {parsed.currency} {parsed.max_budget})" if parsed.max_budget else ""
             if any(h in lower for h in ("karo", "dikhao", "dhundo", "andar", "chahiye", "batao")):
@@ -1978,10 +1978,10 @@ class ChatOrchestrator:
                     "name": "gmail_search",
                     "permission_level": "READ_ONLY",
                     "ok": True,
-                    "summary": f"Loaded {len(items)} thread(s) locally (0 AI tokens)",
+                    "summary": f"Loaded {len(items)} thread(s) locally",
                 }]
                 mode_lbl = "Demo Inbox" if res.get("is_demo") else "Gmail"
-                reply = f"Loaded **{len(items)}** {mode_lbl} thread(s) locally (0 AI tokens). Click **Summarize & Deadlines** or **Draft Reply** on any email when you need AI assistance."
+                reply = f"Loaded **{len(items)}** {mode_lbl} thread(s). Click **Summarize & Deadlines** or **Draft Reply** on any email below."
                 return reply, [card], [], tools_meta
 
         return None
