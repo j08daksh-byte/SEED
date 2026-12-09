@@ -15,18 +15,34 @@ const state = {
   streaming: false,
   abortCtrl: null,
   pendingActionIds: [],
-  acquiredScore: Number(localStorage.getItem("milo_acquired_score") || 1000)
+  acquiredScore: Number(localStorage.getItem("milo_acquired_score") || 1000),
+  spentXp: Number(localStorage.getItem("milo_spent_xp") || 0),
+  bonusXp: Number(localStorage.getItem("milo_bonus_xp") || 0),
+  claimedRewards: JSON.parse(localStorage.getItem("milo_claimed_rewards") || "[]"),
+  initialView: "workspace",
+  wheelAngle: 0,
+  spinning: false
 };
 
-// Consume 1-click #pair= fragment handoff from Extension without touching HTTP logs
+function getAvailableXp() {
+  return Math.max(0, state.acquiredScore + state.bonusXp - state.spentXp);
+}
+
+// Consume 1-click #pair= and #rewards fragment handoffs from Extension without touching HTTP logs
 (function consumeHashPair() {
   const h = window.location.hash || "";
+  if (h === "#rewards" || h.includes("view=rewards")) {
+    state.initialView = "rewards";
+  }
   if (h.startsWith("#pair=")) {
-    const tok = decodeURIComponent(h.slice(6)).trim();
+    const raw = h.slice(6).split("&")[0];
+    const tok = decodeURIComponent(raw).trim();
     if (tok) {
       state.apiToken = tok;
       localStorage.setItem("milo_web_local_token", tok);
     }
+  }
+  if (h) {
     history.replaceState(null, "", window.location.pathname + window.location.search);
   }
 })();
@@ -35,10 +51,22 @@ const el = {
   doomShell: document.getElementById("doomShell"),
   tabWorkspace: document.getElementById("tabWorkspace"),
   tabPermissions: document.getElementById("tabPermissions"),
+  tabRewards: document.getElementById("tabRewards"),
   tabSpec: document.getElementById("tabSpec"),
   viewWorkspace: document.getElementById("viewWorkspace"),
   viewPermissions: document.getElementById("viewPermissions"),
+  viewRewards: document.getElementById("viewRewards"),
   viewSpec: document.getElementById("viewSpec"),
+  rewWalletXp: document.getElementById("rewWalletXp"),
+  spinWheelSvg: document.getElementById("spinWheelSvg"),
+  btnSpinWheel: document.getElementById("btnSpinWheel"),
+  spinResultBox: document.getElementById("spinResultBox"),
+  inpCalcXp: document.getElementById("inpCalcXp"),
+  numCalcXp: document.getElementById("numCalcXp"),
+  calcSummary: document.getElementById("calcSummary"),
+  redeemCatalog: document.getElementById("redeemCatalog"),
+  claimedVault: document.getElementById("claimedVault"),
+  btnBackToChat: document.getElementById("btnBackToChat"),
   acquiredPill: document.getElementById("acquiredPill"),
   acquiredCount: document.getElementById("acquiredCount"),
   acquiredLeft: document.getElementById("acquiredLeft"),
@@ -97,8 +125,16 @@ const el = {
   chkDemoMode: document.getElementById("chkDemoMode")
 };
 
+function syncXpDisplays() {
+  const cur = getAvailableXp();
+  if (el.acquiredCount) el.acquiredCount.textContent = cur.toLocaleString();
+  if (el.rewWalletXp) el.rewWalletXp.textContent = `${cur.toLocaleString()} XP`;
+  if (el.btnSpinWheel) el.btnSpinWheel.disabled = state.spinning || cur < 250;
+}
+
 window.addEventListener("DOMContentLoaded", () => {
-  if (el.acquiredCount) el.acquiredCount.textContent = state.acquiredScore.toLocaleString();
+  syncXpDisplays();
+  if (state.initialView === "rewards") switchView("rewards");
 });
 
 function setCasting(active) {
@@ -115,14 +151,15 @@ function esc(str) {
 }
 
 function animateAcquired(targetVal) {
-  const start = state.acquiredScore;
-  const target = Math.max(start, Number(targetVal || start));
-  if (target === start) {
-    if (el.acquiredCount) el.acquiredCount.textContent = target.toLocaleString();
+  const prevDisp = getAvailableXp();
+  const nextEarned = Math.max(state.acquiredScore, Number(targetVal || state.acquiredScore));
+  state.acquiredScore = nextEarned;
+  localStorage.setItem("milo_acquired_score", String(nextEarned));
+  const targetDisp = getAvailableXp();
+  if (targetDisp === prevDisp) {
+    syncXpDisplays();
     return;
   }
-  state.acquiredScore = target;
-  localStorage.setItem("milo_acquired_score", String(target));
   el.acquiredPill?.classList.add("bump");
   setTimeout(() => el.acquiredPill?.classList.remove("bump"), 350);
 
@@ -130,9 +167,11 @@ function animateAcquired(targetVal) {
   let i = 0;
   const tick = () => {
     i += 1;
-    const cur = Math.round(start + ((target - start) * i) / steps);
+    const cur = Math.round(prevDisp + ((targetDisp - prevDisp) * i) / steps);
     if (el.acquiredCount) el.acquiredCount.textContent = cur.toLocaleString();
+    if (el.rewWalletXp) el.rewWalletXp.textContent = `${cur.toLocaleString()} XP`;
     if (i < steps) requestAnimationFrame(tick);
+    else syncXpDisplays();
   };
   requestAnimationFrame(tick);
 }
@@ -179,16 +218,22 @@ function apiFetch(path, opts = {}) {
 function switchView(name) {
   el.tabWorkspace?.classList.toggle("active", name === "workspace");
   el.tabPermissions?.classList.toggle("active", name === "permissions");
+  el.tabRewards?.classList.toggle("active", name === "rewards");
   el.tabSpec?.classList.toggle("active", name === "spec");
   el.viewWorkspace?.classList.toggle("hidden", name !== "workspace");
   el.viewPermissions?.classList.toggle("hidden", name !== "permissions");
+  el.viewRewards?.classList.toggle("hidden", name !== "rewards");
   el.viewSpec?.classList.toggle("hidden", name !== "spec");
   if (name === "permissions") loadPermissionsView();
+  if (name === "rewards") initRewardsView();
 }
 
 el.tabWorkspace?.addEventListener("click", () => switchView("workspace"));
 el.tabPermissions?.addEventListener("click", () => switchView("permissions"));
+el.tabRewards?.addEventListener("click", () => switchView("rewards"));
 el.tabSpec?.addEventListener("click", () => switchView("spec"));
+el.acquiredPill?.addEventListener("click", () => switchView("rewards"));
+el.btnBackToChat?.addEventListener("click", () => switchView("workspace"));
 el.btnToggleRail?.addEventListener("click", () => el.rail?.classList.toggle("collapsed"));
 
 async function bootstrap() {
@@ -870,7 +915,7 @@ async function syncAcquiredFromAudit() {
     if (typeof data.acquired_points === "number") {
       state.acquiredScore = data.acquired_points;
       localStorage.setItem("milo_acquired_score", String(data.acquired_points));
-      if (el.acquiredCount) el.acquiredCount.textContent = data.acquired_points.toLocaleString();
+      syncXpDisplays();
     }
     if (data.quota) updateQuotaBadge({
       daily_token_limit: data.quota.daily_token_limit,
@@ -986,6 +1031,204 @@ el.btnPairLocal?.addEventListener("click", async () => {
   localStorage.setItem("milo_web_local_token", data.api_token);
   el.modalSettings.classList.add("hidden");
   bootstrap();
+
+// === XP Rewards, Spin Wheel & Calculator Engine ===
+const REWARD_WEDGES = [
+  { id: "amz", brand: "Amazon India", offer: "15% Off (up to ₹300)", codePrefix: "MILO-AMZ", xpCost: 600, color: "#0b462e", desc: "Electronics & power accessories", steps: "Copy code and apply at Amazon checkout under Gift Cards & Promotional Codes." },
+  { id: "swg", brand: "Swiggy / Zomato", offer: "₹150 Off Order", codePrefix: "MILO-SWG", xpCost: 400, color: "#151f1b", desc: "Orders above ₹399", steps: "Open Swiggy/Zomato -> Apply Promo -> Paste code before UPI payment." },
+  { id: "ubr", brand: "Uber / BluSmart", offer: "20% Ride Discount", codePrefix: "MILO-RIDE", xpCost: 350, color: "#0c3525", desc: "Up to ₹120 off next 2 rides", steps: "Add voucher under Wallet -> Promotions inside the ride app." },
+  { id: "crs", brand: "Coursera / Prep", offer: "30% Off Certificate", codePrefix: "MILO-LEARN", xpCost: 750, color: "#1a241f", desc: "AI & Tech Interview Tracks", steps: "Redeem on partner learning checkout to unlock 30% discount." },
+  { id: "sbx", brand: "Starbucks", offer: "Free Tall Beverage", codePrefix: "MILO-CAFE", xpCost: 500, color: "#0a4c32", desc: "Any handcrafted tall drink", steps: "Show voucher code at counter or enter in Starbucks Rewards app." },
+  { id: "bms", brand: "BookMyShow", offer: "₹200 Ticket Off", codePrefix: "MILO-BMS", xpCost: 450, color: "#141d19", desc: "Valid on 2+ movie/event tickets", steps: "Select Offer -> Gift Voucher -> Apply generated code on checkout." },
+  { id: "not", brand: "Productivity Pro", offer: "1 Month Cloud Credit", codePrefix: "MILO-PRO", xpCost: 900, color: "#0e3b28", desc: "Notion / GitHub workspace perk", steps: "Paste sample redemption token in Billing -> Promo Credits." },
+  { id: "bxp", brand: "Latverian Surge", offer: "+150 Bonus XP", codePrefix: "BONUS-XP", xpCost: 0, bonusXp: 150, color: "#282214", desc: "Instant XP Vault boost", steps: "Automatically credited directly into your available XP wallet." }
+];
+
+function makeSampleCode(prefix) {
+  return `${prefix}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
+}
+
+function recordClaimedReward(item, sourceLabel) {
+  if (item.bonusXp) {
+    state.bonusXp += item.bonusXp;
+    localStorage.setItem("milo_bonus_xp", String(state.bonusXp));
+    syncXpDisplays();
+    return { ...item, code: `+${item.bonusXp} XP Credited`, source: sourceLabel, at: new Date().toLocaleTimeString() };
+  }
+  const entry = {
+    brand: item.brand,
+    offer: item.offer,
+    code: makeSampleCode(item.codePrefix),
+    steps: item.steps,
+    source: sourceLabel,
+    at: new Date().toLocaleTimeString()
+  };
+  state.claimedRewards.unshift(entry);
+  state.claimedRewards = state.claimedRewards.slice(0, 20);
+  localStorage.setItem("milo_claimed_rewards", JSON.stringify(state.claimedRewards));
+  renderClaimedVault();
+  return entry;
+}
+
+function buildSpinWheelSvg() {
+  if (!el.spinWheelSvg || el.spinWheelSvg.dataset.built === "1") return;
+  el.spinWheelSvg.dataset.built = "1";
+  const n = REWARD_WEDGES.length;
+  const cx = 160;
+  const cy = 160;
+  const r = 154;
+  let html = "";
+  REWARD_WEDGES.forEach((w, idx) => {
+    const a0 = ((idx * 360) / n - 90) * (Math.PI / 180);
+    const a1 = (((idx + 1) * 360) / n - 90) * (Math.PI / 180);
+    const x0 = cx + r * Math.cos(a0);
+    const y0 = cy + r * Math.sin(a0);
+    const x1 = cx + r * Math.cos(a1);
+    const y1 = cy + r * Math.sin(a1);
+    const midDeg = idx * (360 / n) + (180 / n) - 90;
+    const shortLbl = w.brand.split(" ")[0];
+    html += `<path d="M${cx},${cy} L${x0.toFixed(1)},${y0.toFixed(1)} A${r},${r} 0 0,1 ${x1.toFixed(1)},${y1.toFixed(1)} Z" fill="${w.color}" stroke="rgba(201,166,107,0.45)" stroke-width="1"/>`;
+    html += `<g transform="translate(${cx},${cy}) rotate(${midDeg})"><text x="98" y="4" fill="#edf1ef" font-size="11" font-weight="600" text-anchor="middle" font-family="Inter,Segoe UI,sans-serif">${esc(shortLbl)}</text></g>`;
+  });
+  html += `<circle cx="${cx}" cy="${cy}" r="152" fill="none" stroke="rgba(201,166,107,0.65)" stroke-width="2"/>`;
+  el.spinWheelSvg.innerHTML = html;
+}
+
+function updateXpCalculator(xpVal) {
+  const xp = Math.max(0, Number(xpVal || 0));
+  const spins = Math.floor(xp / 250);
+  const directOptions = REWARD_WEDGES.filter((w) => w.xpCost > 0 && xp >= w.xpCost).length;
+  const tier = xp >= 3000 ? "Doom Ascendant" : xp >= 1500 ? "Sovereign" : xp >= 600 ? "Adept" : "Initiate";
+  if (el.calcSummary) {
+    el.calcSummary.innerHTML = `
+      <div class="calc-stat"><div class="calc-stat-val">${spins}</div><div class="calc-stat-lbl">Wheel Spins (250 XP)</div></div>
+      <div class="calc-stat"><div class="calc-stat-val">${directOptions}/${REWARD_WEDGES.filter((w) => w.xpCost > 0).length}</div><div class="calc-stat-lbl">Perks Unlockable</div></div>
+      <div class="calc-stat"><div class="calc-stat-val" style="color:var(--brass-bright);font-size:13px;">${tier}</div><div class="calc-stat-lbl">Sanctum Rank</div></div>
+    `;
+  }
+}
+
+function renderRedeemCatalog() {
+  if (!el.redeemCatalog) return;
+  const curXp = getAvailableXp();
+  el.redeemCatalog.innerHTML = "";
+  REWARD_WEDGES.filter((w) => w.xpCost > 0).forEach((w) => {
+    const canAfford = curXp >= w.xpCost;
+    const card = document.createElement("div");
+    card.className = "redeem-card";
+    card.innerHTML = `
+      <div>
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+          <strong style="font-size:13px;">${esc(w.brand)}</strong>
+          <span class="card-tag brass">${w.xpCost} XP</span>
+        </div>
+        <div style="color:var(--emerald-bright);font-weight:600;font-size:13px;margin-top:4px;">${esc(w.offer)}</div>
+        <div class="muted" style="font-size:11.5px;margin-top:2px;">${esc(w.desc)}</div>
+      </div>
+      <button class="btn-doom-primary btn-direct-claim" ${canAfford ? "" : "disabled"} style="width:100%;padding:6px 10px;font-size:12px;">
+        ${canAfford ? `Claim for ${w.xpCost} XP` : `Need ${w.xpCost - curXp} more XP`}
+      </button>
+    `;
+    card.querySelector(".btn-direct-claim").addEventListener("click", () => {
+      if (getAvailableXp() < w.xpCost) return;
+      state.spentXp += w.xpCost;
+      localStorage.setItem("milo_spent_xp", String(state.spentXp));
+      const claimed = recordClaimedReward(w, "Direct Redeem");
+      syncXpDisplays();
+      renderRedeemCatalog();
+      showRewardOutcome(claimed);
+    });
+    el.redeemCatalog.appendChild(card);
+  });
+}
+
+function renderClaimedVault() {
+  if (!el.claimedVault) return;
+  if (!state.claimedRewards.length) {
+    el.claimedVault.innerHTML = "<div class='muted' style='font-size:12px;'>No claimed coupons yet. Spin the wheel or redeem directly above!</div>";
+    return;
+  }
+  el.claimedVault.innerHTML = "";
+  state.claimedRewards.forEach((c) => {
+    const row = document.createElement("div");
+    row.className = "log-item";
+    row.innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+        <div><strong>${esc(c.brand)}</strong> · <span style="color:var(--emerald-bright);">${esc(c.offer)}</span> <span class="muted">(${esc(c.source)})</span></div>
+        <div style="display:flex;align-items:center;gap:6px;">
+          <code>${esc(c.code)}</code>
+          <button class="btn-doom-ghost btn-copy-code" style="padding:2px 8px;font-size:11px;">Copy</button>
+        </div>
+      </div>
+      <div class="muted" style="font-size:11px;margin-top:3px;">${esc(c.steps)}</div>
+    `;
+    row.querySelector(".btn-copy-code").addEventListener("click", (e) => {
+      navigator.clipboard?.writeText(c.code);
+      e.target.textContent = "Copied ✓";
+      setTimeout(() => { e.target.textContent = "Copy"; }, 1400);
+    });
+    el.claimedVault.appendChild(row);
+  });
+}
+
+function showRewardOutcome(entry) {
+  if (!el.spinResultBox) return;
+  el.spinResultBox.classList.remove("hidden");
+  el.spinResultBox.innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+      <strong>🎉 Unlocked: ${esc(entry.brand)} — ${esc(entry.offer)}</strong>
+      <code>${esc(entry.code)}</code>
+    </div>
+    <div class="muted" style="font-size:11.5px;"><strong>Claim:</strong> ${esc(entry.steps)}</div>
+  `;
+}
+
+function initRewardsView() {
+  buildSpinWheelSvg();
+  syncXpDisplays();
+  const cur = getAvailableXp();
+  if (el.inpCalcXp) el.inpCalcXp.value = Math.min(5000, cur);
+  if (el.numCalcXp) el.numCalcXp.value = cur;
+  updateXpCalculator(cur);
+  renderRedeemCatalog();
+  renderClaimedVault();
+}
+
+el.inpCalcXp?.addEventListener("input", () => {
+  if (el.numCalcXp) el.numCalcXp.value = el.inpCalcXp.value;
+  updateXpCalculator(el.inpCalcXp.value);
+});
+el.numCalcXp?.addEventListener("input", () => {
+  if (el.inpCalcXp) el.inpCalcXp.value = Math.min(5000, Math.max(0, Number(el.numCalcXp.value || 0)));
+  updateXpCalculator(el.numCalcXp.value);
+});
+
+el.btnSpinWheel?.addEventListener("click", () => {
+  if (state.spinning || getAvailableXp() < 250) return;
+  state.spinning = true;
+  state.spentXp += 250;
+  localStorage.setItem("milo_spent_xp", String(state.spentXp));
+  syncXpDisplays();
+
+  const winIdx = Math.floor(Math.random() * REWARD_WEDGES.length);
+  const wedgeAngle = 360 / REWARD_WEDGES.length;
+  // Pointer is at top (-90 deg in SVG coord == 0 deg visual top); align center of winIdx to top
+  const targetMod = (360 - (winIdx * wedgeAngle + wedgeAngle / 2)) % 360;
+  const curMod = state.wheelAngle % 360;
+  const delta = (targetMod - curMod + 360) % 360;
+  state.wheelAngle += 1800 + delta;
+  if (el.spinWheelSvg) el.spinWheelSvg.style.transform = `rotate(${state.wheelAngle}deg)`;
+
+  setTimeout(() => {
+    state.spinning = false;
+    const item = REWARD_WEDGES[winIdx];
+    const claimed = recordClaimedReward(item, "Spin Wheel");
+    syncXpDisplays();
+    renderRedeemCatalog();
+    showRewardOutcome(claimed);
+    if (window.doomFxPulse) window.doomFxPulse(window.innerWidth / 2, window.innerHeight / 2);
+  }, 4300);
+});
 });
 
 async function handleProdAuth(endpoint) {
@@ -1000,6 +1243,204 @@ async function handleProdAuth(endpoint) {
   localStorage.setItem("milo_web_bearer_token", data.access_token);
   el.modalSettings.classList.add("hidden");
   bootstrap();
+
+// === XP Rewards, Spin Wheel & Calculator Engine ===
+const REWARD_WEDGES = [
+  { id: "amz", brand: "Amazon India", offer: "15% Off (up to ₹300)", codePrefix: "MILO-AMZ", xpCost: 600, color: "#0b462e", desc: "Electronics & power accessories", steps: "Copy code and apply at Amazon checkout under Gift Cards & Promotional Codes." },
+  { id: "swg", brand: "Swiggy / Zomato", offer: "₹150 Off Order", codePrefix: "MILO-SWG", xpCost: 400, color: "#151f1b", desc: "Orders above ₹399", steps: "Open Swiggy/Zomato -> Apply Promo -> Paste code before UPI payment." },
+  { id: "ubr", brand: "Uber / BluSmart", offer: "20% Ride Discount", codePrefix: "MILO-RIDE", xpCost: 350, color: "#0c3525", desc: "Up to ₹120 off next 2 rides", steps: "Add voucher under Wallet -> Promotions inside the ride app." },
+  { id: "crs", brand: "Coursera / Prep", offer: "30% Off Certificate", codePrefix: "MILO-LEARN", xpCost: 750, color: "#1a241f", desc: "AI & Tech Interview Tracks", steps: "Redeem on partner learning checkout to unlock 30% discount." },
+  { id: "sbx", brand: "Starbucks", offer: "Free Tall Beverage", codePrefix: "MILO-CAFE", xpCost: 500, color: "#0a4c32", desc: "Any handcrafted tall drink", steps: "Show voucher code at counter or enter in Starbucks Rewards app." },
+  { id: "bms", brand: "BookMyShow", offer: "₹200 Ticket Off", codePrefix: "MILO-BMS", xpCost: 450, color: "#141d19", desc: "Valid on 2+ movie/event tickets", steps: "Select Offer -> Gift Voucher -> Apply generated code on checkout." },
+  { id: "not", brand: "Productivity Pro", offer: "1 Month Cloud Credit", codePrefix: "MILO-PRO", xpCost: 900, color: "#0e3b28", desc: "Notion / GitHub workspace perk", steps: "Paste sample redemption token in Billing -> Promo Credits." },
+  { id: "bxp", brand: "Latverian Surge", offer: "+150 Bonus XP", codePrefix: "BONUS-XP", xpCost: 0, bonusXp: 150, color: "#282214", desc: "Instant XP Vault boost", steps: "Automatically credited directly into your available XP wallet." }
+];
+
+function makeSampleCode(prefix) {
+  return `${prefix}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
+}
+
+function recordClaimedReward(item, sourceLabel) {
+  if (item.bonusXp) {
+    state.bonusXp += item.bonusXp;
+    localStorage.setItem("milo_bonus_xp", String(state.bonusXp));
+    syncXpDisplays();
+    return { ...item, code: `+${item.bonusXp} XP Credited`, source: sourceLabel, at: new Date().toLocaleTimeString() };
+  }
+  const entry = {
+    brand: item.brand,
+    offer: item.offer,
+    code: makeSampleCode(item.codePrefix),
+    steps: item.steps,
+    source: sourceLabel,
+    at: new Date().toLocaleTimeString()
+  };
+  state.claimedRewards.unshift(entry);
+  state.claimedRewards = state.claimedRewards.slice(0, 20);
+  localStorage.setItem("milo_claimed_rewards", JSON.stringify(state.claimedRewards));
+  renderClaimedVault();
+  return entry;
+}
+
+function buildSpinWheelSvg() {
+  if (!el.spinWheelSvg || el.spinWheelSvg.dataset.built === "1") return;
+  el.spinWheelSvg.dataset.built = "1";
+  const n = REWARD_WEDGES.length;
+  const cx = 160;
+  const cy = 160;
+  const r = 154;
+  let html = "";
+  REWARD_WEDGES.forEach((w, idx) => {
+    const a0 = ((idx * 360) / n - 90) * (Math.PI / 180);
+    const a1 = (((idx + 1) * 360) / n - 90) * (Math.PI / 180);
+    const x0 = cx + r * Math.cos(a0);
+    const y0 = cy + r * Math.sin(a0);
+    const x1 = cx + r * Math.cos(a1);
+    const y1 = cy + r * Math.sin(a1);
+    const midDeg = idx * (360 / n) + (180 / n) - 90;
+    const shortLbl = w.brand.split(" ")[0];
+    html += `<path d="M${cx},${cy} L${x0.toFixed(1)},${y0.toFixed(1)} A${r},${r} 0 0,1 ${x1.toFixed(1)},${y1.toFixed(1)} Z" fill="${w.color}" stroke="rgba(201,166,107,0.45)" stroke-width="1"/>`;
+    html += `<g transform="translate(${cx},${cy}) rotate(${midDeg})"><text x="98" y="4" fill="#edf1ef" font-size="11" font-weight="600" text-anchor="middle" font-family="Inter,Segoe UI,sans-serif">${esc(shortLbl)}</text></g>`;
+  });
+  html += `<circle cx="${cx}" cy="${cy}" r="152" fill="none" stroke="rgba(201,166,107,0.65)" stroke-width="2"/>`;
+  el.spinWheelSvg.innerHTML = html;
+}
+
+function updateXpCalculator(xpVal) {
+  const xp = Math.max(0, Number(xpVal || 0));
+  const spins = Math.floor(xp / 250);
+  const directOptions = REWARD_WEDGES.filter((w) => w.xpCost > 0 && xp >= w.xpCost).length;
+  const tier = xp >= 3000 ? "Doom Ascendant" : xp >= 1500 ? "Sovereign" : xp >= 600 ? "Adept" : "Initiate";
+  if (el.calcSummary) {
+    el.calcSummary.innerHTML = `
+      <div class="calc-stat"><div class="calc-stat-val">${spins}</div><div class="calc-stat-lbl">Wheel Spins (250 XP)</div></div>
+      <div class="calc-stat"><div class="calc-stat-val">${directOptions}/${REWARD_WEDGES.filter((w) => w.xpCost > 0).length}</div><div class="calc-stat-lbl">Perks Unlockable</div></div>
+      <div class="calc-stat"><div class="calc-stat-val" style="color:var(--brass-bright);font-size:13px;">${tier}</div><div class="calc-stat-lbl">Sanctum Rank</div></div>
+    `;
+  }
+}
+
+function renderRedeemCatalog() {
+  if (!el.redeemCatalog) return;
+  const curXp = getAvailableXp();
+  el.redeemCatalog.innerHTML = "";
+  REWARD_WEDGES.filter((w) => w.xpCost > 0).forEach((w) => {
+    const canAfford = curXp >= w.xpCost;
+    const card = document.createElement("div");
+    card.className = "redeem-card";
+    card.innerHTML = `
+      <div>
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+          <strong style="font-size:13px;">${esc(w.brand)}</strong>
+          <span class="card-tag brass">${w.xpCost} XP</span>
+        </div>
+        <div style="color:var(--emerald-bright);font-weight:600;font-size:13px;margin-top:4px;">${esc(w.offer)}</div>
+        <div class="muted" style="font-size:11.5px;margin-top:2px;">${esc(w.desc)}</div>
+      </div>
+      <button class="btn-doom-primary btn-direct-claim" ${canAfford ? "" : "disabled"} style="width:100%;padding:6px 10px;font-size:12px;">
+        ${canAfford ? `Claim for ${w.xpCost} XP` : `Need ${w.xpCost - curXp} more XP`}
+      </button>
+    `;
+    card.querySelector(".btn-direct-claim").addEventListener("click", () => {
+      if (getAvailableXp() < w.xpCost) return;
+      state.spentXp += w.xpCost;
+      localStorage.setItem("milo_spent_xp", String(state.spentXp));
+      const claimed = recordClaimedReward(w, "Direct Redeem");
+      syncXpDisplays();
+      renderRedeemCatalog();
+      showRewardOutcome(claimed);
+    });
+    el.redeemCatalog.appendChild(card);
+  });
+}
+
+function renderClaimedVault() {
+  if (!el.claimedVault) return;
+  if (!state.claimedRewards.length) {
+    el.claimedVault.innerHTML = "<div class='muted' style='font-size:12px;'>No claimed coupons yet. Spin the wheel or redeem directly above!</div>";
+    return;
+  }
+  el.claimedVault.innerHTML = "";
+  state.claimedRewards.forEach((c) => {
+    const row = document.createElement("div");
+    row.className = "log-item";
+    row.innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+        <div><strong>${esc(c.brand)}</strong> · <span style="color:var(--emerald-bright);">${esc(c.offer)}</span> <span class="muted">(${esc(c.source)})</span></div>
+        <div style="display:flex;align-items:center;gap:6px;">
+          <code>${esc(c.code)}</code>
+          <button class="btn-doom-ghost btn-copy-code" style="padding:2px 8px;font-size:11px;">Copy</button>
+        </div>
+      </div>
+      <div class="muted" style="font-size:11px;margin-top:3px;">${esc(c.steps)}</div>
+    `;
+    row.querySelector(".btn-copy-code").addEventListener("click", (e) => {
+      navigator.clipboard?.writeText(c.code);
+      e.target.textContent = "Copied ✓";
+      setTimeout(() => { e.target.textContent = "Copy"; }, 1400);
+    });
+    el.claimedVault.appendChild(row);
+  });
+}
+
+function showRewardOutcome(entry) {
+  if (!el.spinResultBox) return;
+  el.spinResultBox.classList.remove("hidden");
+  el.spinResultBox.innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+      <strong>🎉 Unlocked: ${esc(entry.brand)} — ${esc(entry.offer)}</strong>
+      <code>${esc(entry.code)}</code>
+    </div>
+    <div class="muted" style="font-size:11.5px;"><strong>Claim:</strong> ${esc(entry.steps)}</div>
+  `;
+}
+
+function initRewardsView() {
+  buildSpinWheelSvg();
+  syncXpDisplays();
+  const cur = getAvailableXp();
+  if (el.inpCalcXp) el.inpCalcXp.value = Math.min(5000, cur);
+  if (el.numCalcXp) el.numCalcXp.value = cur;
+  updateXpCalculator(cur);
+  renderRedeemCatalog();
+  renderClaimedVault();
+}
+
+el.inpCalcXp?.addEventListener("input", () => {
+  if (el.numCalcXp) el.numCalcXp.value = el.inpCalcXp.value;
+  updateXpCalculator(el.inpCalcXp.value);
+});
+el.numCalcXp?.addEventListener("input", () => {
+  if (el.inpCalcXp) el.inpCalcXp.value = Math.min(5000, Math.max(0, Number(el.numCalcXp.value || 0)));
+  updateXpCalculator(el.numCalcXp.value);
+});
+
+el.btnSpinWheel?.addEventListener("click", () => {
+  if (state.spinning || getAvailableXp() < 250) return;
+  state.spinning = true;
+  state.spentXp += 250;
+  localStorage.setItem("milo_spent_xp", String(state.spentXp));
+  syncXpDisplays();
+
+  const winIdx = Math.floor(Math.random() * REWARD_WEDGES.length);
+  const wedgeAngle = 360 / REWARD_WEDGES.length;
+  // Pointer is at top (-90 deg in SVG coord == 0 deg visual top); align center of winIdx to top
+  const targetMod = (360 - (winIdx * wedgeAngle + wedgeAngle / 2)) % 360;
+  const curMod = state.wheelAngle % 360;
+  const delta = (targetMod - curMod + 360) % 360;
+  state.wheelAngle += 1800 + delta;
+  if (el.spinWheelSvg) el.spinWheelSvg.style.transform = `rotate(${state.wheelAngle}deg)`;
+
+  setTimeout(() => {
+    state.spinning = false;
+    const item = REWARD_WEDGES[winIdx];
+    const claimed = recordClaimedReward(item, "Spin Wheel");
+    syncXpDisplays();
+    renderRedeemCatalog();
+    showRewardOutcome(claimed);
+    if (window.doomFxPulse) window.doomFxPulse(window.innerWidth / 2, window.innerHeight / 2);
+  }, 4300);
+});
 }
 el.btnSignIn?.addEventListener("click", () => handleProdAuth("/api/v1/auth/login"));
 el.btnRegister?.addEventListener("click", () => handleProdAuth("/api/v1/auth/register"));
@@ -1011,6 +1452,204 @@ async function savePref(patch) {
     body: JSON.stringify(patch)
   });
   bootstrap();
+
+// === XP Rewards, Spin Wheel & Calculator Engine ===
+const REWARD_WEDGES = [
+  { id: "amz", brand: "Amazon India", offer: "15% Off (up to ₹300)", codePrefix: "MILO-AMZ", xpCost: 600, color: "#0b462e", desc: "Electronics & power accessories", steps: "Copy code and apply at Amazon checkout under Gift Cards & Promotional Codes." },
+  { id: "swg", brand: "Swiggy / Zomato", offer: "₹150 Off Order", codePrefix: "MILO-SWG", xpCost: 400, color: "#151f1b", desc: "Orders above ₹399", steps: "Open Swiggy/Zomato -> Apply Promo -> Paste code before UPI payment." },
+  { id: "ubr", brand: "Uber / BluSmart", offer: "20% Ride Discount", codePrefix: "MILO-RIDE", xpCost: 350, color: "#0c3525", desc: "Up to ₹120 off next 2 rides", steps: "Add voucher under Wallet -> Promotions inside the ride app." },
+  { id: "crs", brand: "Coursera / Prep", offer: "30% Off Certificate", codePrefix: "MILO-LEARN", xpCost: 750, color: "#1a241f", desc: "AI & Tech Interview Tracks", steps: "Redeem on partner learning checkout to unlock 30% discount." },
+  { id: "sbx", brand: "Starbucks", offer: "Free Tall Beverage", codePrefix: "MILO-CAFE", xpCost: 500, color: "#0a4c32", desc: "Any handcrafted tall drink", steps: "Show voucher code at counter or enter in Starbucks Rewards app." },
+  { id: "bms", brand: "BookMyShow", offer: "₹200 Ticket Off", codePrefix: "MILO-BMS", xpCost: 450, color: "#141d19", desc: "Valid on 2+ movie/event tickets", steps: "Select Offer -> Gift Voucher -> Apply generated code on checkout." },
+  { id: "not", brand: "Productivity Pro", offer: "1 Month Cloud Credit", codePrefix: "MILO-PRO", xpCost: 900, color: "#0e3b28", desc: "Notion / GitHub workspace perk", steps: "Paste sample redemption token in Billing -> Promo Credits." },
+  { id: "bxp", brand: "Latverian Surge", offer: "+150 Bonus XP", codePrefix: "BONUS-XP", xpCost: 0, bonusXp: 150, color: "#282214", desc: "Instant XP Vault boost", steps: "Automatically credited directly into your available XP wallet." }
+];
+
+function makeSampleCode(prefix) {
+  return `${prefix}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
+}
+
+function recordClaimedReward(item, sourceLabel) {
+  if (item.bonusXp) {
+    state.bonusXp += item.bonusXp;
+    localStorage.setItem("milo_bonus_xp", String(state.bonusXp));
+    syncXpDisplays();
+    return { ...item, code: `+${item.bonusXp} XP Credited`, source: sourceLabel, at: new Date().toLocaleTimeString() };
+  }
+  const entry = {
+    brand: item.brand,
+    offer: item.offer,
+    code: makeSampleCode(item.codePrefix),
+    steps: item.steps,
+    source: sourceLabel,
+    at: new Date().toLocaleTimeString()
+  };
+  state.claimedRewards.unshift(entry);
+  state.claimedRewards = state.claimedRewards.slice(0, 20);
+  localStorage.setItem("milo_claimed_rewards", JSON.stringify(state.claimedRewards));
+  renderClaimedVault();
+  return entry;
+}
+
+function buildSpinWheelSvg() {
+  if (!el.spinWheelSvg || el.spinWheelSvg.dataset.built === "1") return;
+  el.spinWheelSvg.dataset.built = "1";
+  const n = REWARD_WEDGES.length;
+  const cx = 160;
+  const cy = 160;
+  const r = 154;
+  let html = "";
+  REWARD_WEDGES.forEach((w, idx) => {
+    const a0 = ((idx * 360) / n - 90) * (Math.PI / 180);
+    const a1 = (((idx + 1) * 360) / n - 90) * (Math.PI / 180);
+    const x0 = cx + r * Math.cos(a0);
+    const y0 = cy + r * Math.sin(a0);
+    const x1 = cx + r * Math.cos(a1);
+    const y1 = cy + r * Math.sin(a1);
+    const midDeg = idx * (360 / n) + (180 / n) - 90;
+    const shortLbl = w.brand.split(" ")[0];
+    html += `<path d="M${cx},${cy} L${x0.toFixed(1)},${y0.toFixed(1)} A${r},${r} 0 0,1 ${x1.toFixed(1)},${y1.toFixed(1)} Z" fill="${w.color}" stroke="rgba(201,166,107,0.45)" stroke-width="1"/>`;
+    html += `<g transform="translate(${cx},${cy}) rotate(${midDeg})"><text x="98" y="4" fill="#edf1ef" font-size="11" font-weight="600" text-anchor="middle" font-family="Inter,Segoe UI,sans-serif">${esc(shortLbl)}</text></g>`;
+  });
+  html += `<circle cx="${cx}" cy="${cy}" r="152" fill="none" stroke="rgba(201,166,107,0.65)" stroke-width="2"/>`;
+  el.spinWheelSvg.innerHTML = html;
+}
+
+function updateXpCalculator(xpVal) {
+  const xp = Math.max(0, Number(xpVal || 0));
+  const spins = Math.floor(xp / 250);
+  const directOptions = REWARD_WEDGES.filter((w) => w.xpCost > 0 && xp >= w.xpCost).length;
+  const tier = xp >= 3000 ? "Doom Ascendant" : xp >= 1500 ? "Sovereign" : xp >= 600 ? "Adept" : "Initiate";
+  if (el.calcSummary) {
+    el.calcSummary.innerHTML = `
+      <div class="calc-stat"><div class="calc-stat-val">${spins}</div><div class="calc-stat-lbl">Wheel Spins (250 XP)</div></div>
+      <div class="calc-stat"><div class="calc-stat-val">${directOptions}/${REWARD_WEDGES.filter((w) => w.xpCost > 0).length}</div><div class="calc-stat-lbl">Perks Unlockable</div></div>
+      <div class="calc-stat"><div class="calc-stat-val" style="color:var(--brass-bright);font-size:13px;">${tier}</div><div class="calc-stat-lbl">Sanctum Rank</div></div>
+    `;
+  }
+}
+
+function renderRedeemCatalog() {
+  if (!el.redeemCatalog) return;
+  const curXp = getAvailableXp();
+  el.redeemCatalog.innerHTML = "";
+  REWARD_WEDGES.filter((w) => w.xpCost > 0).forEach((w) => {
+    const canAfford = curXp >= w.xpCost;
+    const card = document.createElement("div");
+    card.className = "redeem-card";
+    card.innerHTML = `
+      <div>
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+          <strong style="font-size:13px;">${esc(w.brand)}</strong>
+          <span class="card-tag brass">${w.xpCost} XP</span>
+        </div>
+        <div style="color:var(--emerald-bright);font-weight:600;font-size:13px;margin-top:4px;">${esc(w.offer)}</div>
+        <div class="muted" style="font-size:11.5px;margin-top:2px;">${esc(w.desc)}</div>
+      </div>
+      <button class="btn-doom-primary btn-direct-claim" ${canAfford ? "" : "disabled"} style="width:100%;padding:6px 10px;font-size:12px;">
+        ${canAfford ? `Claim for ${w.xpCost} XP` : `Need ${w.xpCost - curXp} more XP`}
+      </button>
+    `;
+    card.querySelector(".btn-direct-claim").addEventListener("click", () => {
+      if (getAvailableXp() < w.xpCost) return;
+      state.spentXp += w.xpCost;
+      localStorage.setItem("milo_spent_xp", String(state.spentXp));
+      const claimed = recordClaimedReward(w, "Direct Redeem");
+      syncXpDisplays();
+      renderRedeemCatalog();
+      showRewardOutcome(claimed);
+    });
+    el.redeemCatalog.appendChild(card);
+  });
+}
+
+function renderClaimedVault() {
+  if (!el.claimedVault) return;
+  if (!state.claimedRewards.length) {
+    el.claimedVault.innerHTML = "<div class='muted' style='font-size:12px;'>No claimed coupons yet. Spin the wheel or redeem directly above!</div>";
+    return;
+  }
+  el.claimedVault.innerHTML = "";
+  state.claimedRewards.forEach((c) => {
+    const row = document.createElement("div");
+    row.className = "log-item";
+    row.innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+        <div><strong>${esc(c.brand)}</strong> · <span style="color:var(--emerald-bright);">${esc(c.offer)}</span> <span class="muted">(${esc(c.source)})</span></div>
+        <div style="display:flex;align-items:center;gap:6px;">
+          <code>${esc(c.code)}</code>
+          <button class="btn-doom-ghost btn-copy-code" style="padding:2px 8px;font-size:11px;">Copy</button>
+        </div>
+      </div>
+      <div class="muted" style="font-size:11px;margin-top:3px;">${esc(c.steps)}</div>
+    `;
+    row.querySelector(".btn-copy-code").addEventListener("click", (e) => {
+      navigator.clipboard?.writeText(c.code);
+      e.target.textContent = "Copied ✓";
+      setTimeout(() => { e.target.textContent = "Copy"; }, 1400);
+    });
+    el.claimedVault.appendChild(row);
+  });
+}
+
+function showRewardOutcome(entry) {
+  if (!el.spinResultBox) return;
+  el.spinResultBox.classList.remove("hidden");
+  el.spinResultBox.innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+      <strong>🎉 Unlocked: ${esc(entry.brand)} — ${esc(entry.offer)}</strong>
+      <code>${esc(entry.code)}</code>
+    </div>
+    <div class="muted" style="font-size:11.5px;"><strong>Claim:</strong> ${esc(entry.steps)}</div>
+  `;
+}
+
+function initRewardsView() {
+  buildSpinWheelSvg();
+  syncXpDisplays();
+  const cur = getAvailableXp();
+  if (el.inpCalcXp) el.inpCalcXp.value = Math.min(5000, cur);
+  if (el.numCalcXp) el.numCalcXp.value = cur;
+  updateXpCalculator(cur);
+  renderRedeemCatalog();
+  renderClaimedVault();
+}
+
+el.inpCalcXp?.addEventListener("input", () => {
+  if (el.numCalcXp) el.numCalcXp.value = el.inpCalcXp.value;
+  updateXpCalculator(el.inpCalcXp.value);
+});
+el.numCalcXp?.addEventListener("input", () => {
+  if (el.inpCalcXp) el.inpCalcXp.value = Math.min(5000, Math.max(0, Number(el.numCalcXp.value || 0)));
+  updateXpCalculator(el.numCalcXp.value);
+});
+
+el.btnSpinWheel?.addEventListener("click", () => {
+  if (state.spinning || getAvailableXp() < 250) return;
+  state.spinning = true;
+  state.spentXp += 250;
+  localStorage.setItem("milo_spent_xp", String(state.spentXp));
+  syncXpDisplays();
+
+  const winIdx = Math.floor(Math.random() * REWARD_WEDGES.length);
+  const wedgeAngle = 360 / REWARD_WEDGES.length;
+  // Pointer is at top (-90 deg in SVG coord == 0 deg visual top); align center of winIdx to top
+  const targetMod = (360 - (winIdx * wedgeAngle + wedgeAngle / 2)) % 360;
+  const curMod = state.wheelAngle % 360;
+  const delta = (targetMod - curMod + 360) % 360;
+  state.wheelAngle += 1800 + delta;
+  if (el.spinWheelSvg) el.spinWheelSvg.style.transform = `rotate(${state.wheelAngle}deg)`;
+
+  setTimeout(() => {
+    state.spinning = false;
+    const item = REWARD_WEDGES[winIdx];
+    const claimed = recordClaimedReward(item, "Spin Wheel");
+    syncXpDisplays();
+    renderRedeemCatalog();
+    showRewardOutcome(claimed);
+    if (window.doomFxPulse) window.doomFxPulse(window.innerWidth / 2, window.innerHeight / 2);
+  }, 4300);
+});
 }
 el.selModel?.addEventListener("change", () => savePref({ active_model: el.selModel.value }));
 el.langSelect?.addEventListener("change", () => savePref({ preferred_language: el.langSelect.value }));
@@ -1026,6 +1665,402 @@ el.btnGmailConnect?.addEventListener("click", async () => {
 el.btnGmailDisconnect?.addEventListener("click", async () => {
   await apiFetch("/api/v1/gmail/disconnect", { method: "POST" });
   bootstrap();
+
+// === XP Rewards, Spin Wheel & Calculator Engine ===
+const REWARD_WEDGES = [
+  { id: "amz", brand: "Amazon India", offer: "15% Off (up to ₹300)", codePrefix: "MILO-AMZ", xpCost: 600, color: "#0b462e", desc: "Electronics & power accessories", steps: "Copy code and apply at Amazon checkout under Gift Cards & Promotional Codes." },
+  { id: "swg", brand: "Swiggy / Zomato", offer: "₹150 Off Order", codePrefix: "MILO-SWG", xpCost: 400, color: "#151f1b", desc: "Orders above ₹399", steps: "Open Swiggy/Zomato -> Apply Promo -> Paste code before UPI payment." },
+  { id: "ubr", brand: "Uber / BluSmart", offer: "20% Ride Discount", codePrefix: "MILO-RIDE", xpCost: 350, color: "#0c3525", desc: "Up to ₹120 off next 2 rides", steps: "Add voucher under Wallet -> Promotions inside the ride app." },
+  { id: "crs", brand: "Coursera / Prep", offer: "30% Off Certificate", codePrefix: "MILO-LEARN", xpCost: 750, color: "#1a241f", desc: "AI & Tech Interview Tracks", steps: "Redeem on partner learning checkout to unlock 30% discount." },
+  { id: "sbx", brand: "Starbucks", offer: "Free Tall Beverage", codePrefix: "MILO-CAFE", xpCost: 500, color: "#0a4c32", desc: "Any handcrafted tall drink", steps: "Show voucher code at counter or enter in Starbucks Rewards app." },
+  { id: "bms", brand: "BookMyShow", offer: "₹200 Ticket Off", codePrefix: "MILO-BMS", xpCost: 450, color: "#141d19", desc: "Valid on 2+ movie/event tickets", steps: "Select Offer -> Gift Voucher -> Apply generated code on checkout." },
+  { id: "not", brand: "Productivity Pro", offer: "1 Month Cloud Credit", codePrefix: "MILO-PRO", xpCost: 900, color: "#0e3b28", desc: "Notion / GitHub workspace perk", steps: "Paste sample redemption token in Billing -> Promo Credits." },
+  { id: "bxp", brand: "Latverian Surge", offer: "+150 Bonus XP", codePrefix: "BONUS-XP", xpCost: 0, bonusXp: 150, color: "#282214", desc: "Instant XP Vault boost", steps: "Automatically credited directly into your available XP wallet." }
+];
+
+function makeSampleCode(prefix) {
+  return `${prefix}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
+}
+
+function recordClaimedReward(item, sourceLabel) {
+  if (item.bonusXp) {
+    state.bonusXp += item.bonusXp;
+    localStorage.setItem("milo_bonus_xp", String(state.bonusXp));
+    syncXpDisplays();
+    return { ...item, code: `+${item.bonusXp} XP Credited`, source: sourceLabel, at: new Date().toLocaleTimeString() };
+  }
+  const entry = {
+    brand: item.brand,
+    offer: item.offer,
+    code: makeSampleCode(item.codePrefix),
+    steps: item.steps,
+    source: sourceLabel,
+    at: new Date().toLocaleTimeString()
+  };
+  state.claimedRewards.unshift(entry);
+  state.claimedRewards = state.claimedRewards.slice(0, 20);
+  localStorage.setItem("milo_claimed_rewards", JSON.stringify(state.claimedRewards));
+  renderClaimedVault();
+  return entry;
+}
+
+function buildSpinWheelSvg() {
+  if (!el.spinWheelSvg || el.spinWheelSvg.dataset.built === "1") return;
+  el.spinWheelSvg.dataset.built = "1";
+  const n = REWARD_WEDGES.length;
+  const cx = 160;
+  const cy = 160;
+  const r = 154;
+  let html = "";
+  REWARD_WEDGES.forEach((w, idx) => {
+    const a0 = ((idx * 360) / n - 90) * (Math.PI / 180);
+    const a1 = (((idx + 1) * 360) / n - 90) * (Math.PI / 180);
+    const x0 = cx + r * Math.cos(a0);
+    const y0 = cy + r * Math.sin(a0);
+    const x1 = cx + r * Math.cos(a1);
+    const y1 = cy + r * Math.sin(a1);
+    const midDeg = idx * (360 / n) + (180 / n) - 90;
+    const shortLbl = w.brand.split(" ")[0];
+    html += `<path d="M${cx},${cy} L${x0.toFixed(1)},${y0.toFixed(1)} A${r},${r} 0 0,1 ${x1.toFixed(1)},${y1.toFixed(1)} Z" fill="${w.color}" stroke="rgba(201,166,107,0.45)" stroke-width="1"/>`;
+    html += `<g transform="translate(${cx},${cy}) rotate(${midDeg})"><text x="98" y="4" fill="#edf1ef" font-size="11" font-weight="600" text-anchor="middle" font-family="Inter,Segoe UI,sans-serif">${esc(shortLbl)}</text></g>`;
+  });
+  html += `<circle cx="${cx}" cy="${cy}" r="152" fill="none" stroke="rgba(201,166,107,0.65)" stroke-width="2"/>`;
+  el.spinWheelSvg.innerHTML = html;
+}
+
+function updateXpCalculator(xpVal) {
+  const xp = Math.max(0, Number(xpVal || 0));
+  const spins = Math.floor(xp / 250);
+  const directOptions = REWARD_WEDGES.filter((w) => w.xpCost > 0 && xp >= w.xpCost).length;
+  const tier = xp >= 3000 ? "Doom Ascendant" : xp >= 1500 ? "Sovereign" : xp >= 600 ? "Adept" : "Initiate";
+  if (el.calcSummary) {
+    el.calcSummary.innerHTML = `
+      <div class="calc-stat"><div class="calc-stat-val">${spins}</div><div class="calc-stat-lbl">Wheel Spins (250 XP)</div></div>
+      <div class="calc-stat"><div class="calc-stat-val">${directOptions}/${REWARD_WEDGES.filter((w) => w.xpCost > 0).length}</div><div class="calc-stat-lbl">Perks Unlockable</div></div>
+      <div class="calc-stat"><div class="calc-stat-val" style="color:var(--brass-bright);font-size:13px;">${tier}</div><div class="calc-stat-lbl">Sanctum Rank</div></div>
+    `;
+  }
+}
+
+function renderRedeemCatalog() {
+  if (!el.redeemCatalog) return;
+  const curXp = getAvailableXp();
+  el.redeemCatalog.innerHTML = "";
+  REWARD_WEDGES.filter((w) => w.xpCost > 0).forEach((w) => {
+    const canAfford = curXp >= w.xpCost;
+    const card = document.createElement("div");
+    card.className = "redeem-card";
+    card.innerHTML = `
+      <div>
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+          <strong style="font-size:13px;">${esc(w.brand)}</strong>
+          <span class="card-tag brass">${w.xpCost} XP</span>
+        </div>
+        <div style="color:var(--emerald-bright);font-weight:600;font-size:13px;margin-top:4px;">${esc(w.offer)}</div>
+        <div class="muted" style="font-size:11.5px;margin-top:2px;">${esc(w.desc)}</div>
+      </div>
+      <button class="btn-doom-primary btn-direct-claim" ${canAfford ? "" : "disabled"} style="width:100%;padding:6px 10px;font-size:12px;">
+        ${canAfford ? `Claim for ${w.xpCost} XP` : `Need ${w.xpCost - curXp} more XP`}
+      </button>
+    `;
+    card.querySelector(".btn-direct-claim").addEventListener("click", () => {
+      if (getAvailableXp() < w.xpCost) return;
+      state.spentXp += w.xpCost;
+      localStorage.setItem("milo_spent_xp", String(state.spentXp));
+      const claimed = recordClaimedReward(w, "Direct Redeem");
+      syncXpDisplays();
+      renderRedeemCatalog();
+      showRewardOutcome(claimed);
+    });
+    el.redeemCatalog.appendChild(card);
+  });
+}
+
+function renderClaimedVault() {
+  if (!el.claimedVault) return;
+  if (!state.claimedRewards.length) {
+    el.claimedVault.innerHTML = "<div class='muted' style='font-size:12px;'>No claimed coupons yet. Spin the wheel or redeem directly above!</div>";
+    return;
+  }
+  el.claimedVault.innerHTML = "";
+  state.claimedRewards.forEach((c) => {
+    const row = document.createElement("div");
+    row.className = "log-item";
+    row.innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+        <div><strong>${esc(c.brand)}</strong> · <span style="color:var(--emerald-bright);">${esc(c.offer)}</span> <span class="muted">(${esc(c.source)})</span></div>
+        <div style="display:flex;align-items:center;gap:6px;">
+          <code>${esc(c.code)}</code>
+          <button class="btn-doom-ghost btn-copy-code" style="padding:2px 8px;font-size:11px;">Copy</button>
+        </div>
+      </div>
+      <div class="muted" style="font-size:11px;margin-top:3px;">${esc(c.steps)}</div>
+    `;
+    row.querySelector(".btn-copy-code").addEventListener("click", (e) => {
+      navigator.clipboard?.writeText(c.code);
+      e.target.textContent = "Copied ✓";
+      setTimeout(() => { e.target.textContent = "Copy"; }, 1400);
+    });
+    el.claimedVault.appendChild(row);
+  });
+}
+
+function showRewardOutcome(entry) {
+  if (!el.spinResultBox) return;
+  el.spinResultBox.classList.remove("hidden");
+  el.spinResultBox.innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+      <strong>🎉 Unlocked: ${esc(entry.brand)} — ${esc(entry.offer)}</strong>
+      <code>${esc(entry.code)}</code>
+    </div>
+    <div class="muted" style="font-size:11.5px;"><strong>Claim:</strong> ${esc(entry.steps)}</div>
+  `;
+}
+
+function initRewardsView() {
+  buildSpinWheelSvg();
+  syncXpDisplays();
+  const cur = getAvailableXp();
+  if (el.inpCalcXp) el.inpCalcXp.value = Math.min(5000, cur);
+  if (el.numCalcXp) el.numCalcXp.value = cur;
+  updateXpCalculator(cur);
+  renderRedeemCatalog();
+  renderClaimedVault();
+}
+
+el.inpCalcXp?.addEventListener("input", () => {
+  if (el.numCalcXp) el.numCalcXp.value = el.inpCalcXp.value;
+  updateXpCalculator(el.inpCalcXp.value);
+});
+el.numCalcXp?.addEventListener("input", () => {
+  if (el.inpCalcXp) el.inpCalcXp.value = Math.min(5000, Math.max(0, Number(el.numCalcXp.value || 0)));
+  updateXpCalculator(el.numCalcXp.value);
+});
+
+el.btnSpinWheel?.addEventListener("click", () => {
+  if (state.spinning || getAvailableXp() < 250) return;
+  state.spinning = true;
+  state.spentXp += 250;
+  localStorage.setItem("milo_spent_xp", String(state.spentXp));
+  syncXpDisplays();
+
+  const winIdx = Math.floor(Math.random() * REWARD_WEDGES.length);
+  const wedgeAngle = 360 / REWARD_WEDGES.length;
+  // Pointer is at top (-90 deg in SVG coord == 0 deg visual top); align center of winIdx to top
+  const targetMod = (360 - (winIdx * wedgeAngle + wedgeAngle / 2)) % 360;
+  const curMod = state.wheelAngle % 360;
+  const delta = (targetMod - curMod + 360) % 360;
+  state.wheelAngle += 1800 + delta;
+  if (el.spinWheelSvg) el.spinWheelSvg.style.transform = `rotate(${state.wheelAngle}deg)`;
+
+  setTimeout(() => {
+    state.spinning = false;
+    const item = REWARD_WEDGES[winIdx];
+    const claimed = recordClaimedReward(item, "Spin Wheel");
+    syncXpDisplays();
+    renderRedeemCatalog();
+    showRewardOutcome(claimed);
+    if (window.doomFxPulse) window.doomFxPulse(window.innerWidth / 2, window.innerHeight / 2);
+  }, 4300);
+});
 });
 
 bootstrap();
+
+// === XP Rewards, Spin Wheel & Calculator Engine ===
+const REWARD_WEDGES = [
+  { id: "amz", brand: "Amazon India", offer: "15% Off (up to ₹300)", codePrefix: "MILO-AMZ", xpCost: 600, color: "#0b462e", desc: "Electronics & power accessories", steps: "Copy code and apply at Amazon checkout under Gift Cards & Promotional Codes." },
+  { id: "swg", brand: "Swiggy / Zomato", offer: "₹150 Off Order", codePrefix: "MILO-SWG", xpCost: 400, color: "#151f1b", desc: "Orders above ₹399", steps: "Open Swiggy/Zomato -> Apply Promo -> Paste code before UPI payment." },
+  { id: "ubr", brand: "Uber / BluSmart", offer: "20% Ride Discount", codePrefix: "MILO-RIDE", xpCost: 350, color: "#0c3525", desc: "Up to ₹120 off next 2 rides", steps: "Add voucher under Wallet -> Promotions inside the ride app." },
+  { id: "crs", brand: "Coursera / Prep", offer: "30% Off Certificate", codePrefix: "MILO-LEARN", xpCost: 750, color: "#1a241f", desc: "AI & Tech Interview Tracks", steps: "Redeem on partner learning checkout to unlock 30% discount." },
+  { id: "sbx", brand: "Starbucks", offer: "Free Tall Beverage", codePrefix: "MILO-CAFE", xpCost: 500, color: "#0a4c32", desc: "Any handcrafted tall drink", steps: "Show voucher code at counter or enter in Starbucks Rewards app." },
+  { id: "bms", brand: "BookMyShow", offer: "₹200 Ticket Off", codePrefix: "MILO-BMS", xpCost: 450, color: "#141d19", desc: "Valid on 2+ movie/event tickets", steps: "Select Offer -> Gift Voucher -> Apply generated code on checkout." },
+  { id: "not", brand: "Productivity Pro", offer: "1 Month Cloud Credit", codePrefix: "MILO-PRO", xpCost: 900, color: "#0e3b28", desc: "Notion / GitHub workspace perk", steps: "Paste sample redemption token in Billing -> Promo Credits." },
+  { id: "bxp", brand: "Latverian Surge", offer: "+150 Bonus XP", codePrefix: "BONUS-XP", xpCost: 0, bonusXp: 150, color: "#282214", desc: "Instant XP Vault boost", steps: "Automatically credited directly into your available XP wallet." }
+];
+
+function makeSampleCode(prefix) {
+  return `${prefix}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
+}
+
+function recordClaimedReward(item, sourceLabel) {
+  if (item.bonusXp) {
+    state.bonusXp += item.bonusXp;
+    localStorage.setItem("milo_bonus_xp", String(state.bonusXp));
+    syncXpDisplays();
+    return { ...item, code: `+${item.bonusXp} XP Credited`, source: sourceLabel, at: new Date().toLocaleTimeString() };
+  }
+  const entry = {
+    brand: item.brand,
+    offer: item.offer,
+    code: makeSampleCode(item.codePrefix),
+    steps: item.steps,
+    source: sourceLabel,
+    at: new Date().toLocaleTimeString()
+  };
+  state.claimedRewards.unshift(entry);
+  state.claimedRewards = state.claimedRewards.slice(0, 20);
+  localStorage.setItem("milo_claimed_rewards", JSON.stringify(state.claimedRewards));
+  renderClaimedVault();
+  return entry;
+}
+
+function buildSpinWheelSvg() {
+  if (!el.spinWheelSvg || el.spinWheelSvg.dataset.built === "1") return;
+  el.spinWheelSvg.dataset.built = "1";
+  const n = REWARD_WEDGES.length;
+  const cx = 160;
+  const cy = 160;
+  const r = 154;
+  let html = "";
+  REWARD_WEDGES.forEach((w, idx) => {
+    const a0 = ((idx * 360) / n - 90) * (Math.PI / 180);
+    const a1 = (((idx + 1) * 360) / n - 90) * (Math.PI / 180);
+    const x0 = cx + r * Math.cos(a0);
+    const y0 = cy + r * Math.sin(a0);
+    const x1 = cx + r * Math.cos(a1);
+    const y1 = cy + r * Math.sin(a1);
+    const midDeg = idx * (360 / n) + (180 / n) - 90;
+    const shortLbl = w.brand.split(" ")[0];
+    html += `<path d="M${cx},${cy} L${x0.toFixed(1)},${y0.toFixed(1)} A${r},${r} 0 0,1 ${x1.toFixed(1)},${y1.toFixed(1)} Z" fill="${w.color}" stroke="rgba(201,166,107,0.45)" stroke-width="1"/>`;
+    html += `<g transform="translate(${cx},${cy}) rotate(${midDeg})"><text x="98" y="4" fill="#edf1ef" font-size="11" font-weight="600" text-anchor="middle" font-family="Inter,Segoe UI,sans-serif">${esc(shortLbl)}</text></g>`;
+  });
+  html += `<circle cx="${cx}" cy="${cy}" r="152" fill="none" stroke="rgba(201,166,107,0.65)" stroke-width="2"/>`;
+  el.spinWheelSvg.innerHTML = html;
+}
+
+function updateXpCalculator(xpVal) {
+  const xp = Math.max(0, Number(xpVal || 0));
+  const spins = Math.floor(xp / 250);
+  const directOptions = REWARD_WEDGES.filter((w) => w.xpCost > 0 && xp >= w.xpCost).length;
+  const tier = xp >= 3000 ? "Doom Ascendant" : xp >= 1500 ? "Sovereign" : xp >= 600 ? "Adept" : "Initiate";
+  if (el.calcSummary) {
+    el.calcSummary.innerHTML = `
+      <div class="calc-stat"><div class="calc-stat-val">${spins}</div><div class="calc-stat-lbl">Wheel Spins (250 XP)</div></div>
+      <div class="calc-stat"><div class="calc-stat-val">${directOptions}/${REWARD_WEDGES.filter((w) => w.xpCost > 0).length}</div><div class="calc-stat-lbl">Perks Unlockable</div></div>
+      <div class="calc-stat"><div class="calc-stat-val" style="color:var(--brass-bright);font-size:13px;">${tier}</div><div class="calc-stat-lbl">Sanctum Rank</div></div>
+    `;
+  }
+}
+
+function renderRedeemCatalog() {
+  if (!el.redeemCatalog) return;
+  const curXp = getAvailableXp();
+  el.redeemCatalog.innerHTML = "";
+  REWARD_WEDGES.filter((w) => w.xpCost > 0).forEach((w) => {
+    const canAfford = curXp >= w.xpCost;
+    const card = document.createElement("div");
+    card.className = "redeem-card";
+    card.innerHTML = `
+      <div>
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+          <strong style="font-size:13px;">${esc(w.brand)}</strong>
+          <span class="card-tag brass">${w.xpCost} XP</span>
+        </div>
+        <div style="color:var(--emerald-bright);font-weight:600;font-size:13px;margin-top:4px;">${esc(w.offer)}</div>
+        <div class="muted" style="font-size:11.5px;margin-top:2px;">${esc(w.desc)}</div>
+      </div>
+      <button class="btn-doom-primary btn-direct-claim" ${canAfford ? "" : "disabled"} style="width:100%;padding:6px 10px;font-size:12px;">
+        ${canAfford ? `Claim for ${w.xpCost} XP` : `Need ${w.xpCost - curXp} more XP`}
+      </button>
+    `;
+    card.querySelector(".btn-direct-claim").addEventListener("click", () => {
+      if (getAvailableXp() < w.xpCost) return;
+      state.spentXp += w.xpCost;
+      localStorage.setItem("milo_spent_xp", String(state.spentXp));
+      const claimed = recordClaimedReward(w, "Direct Redeem");
+      syncXpDisplays();
+      renderRedeemCatalog();
+      showRewardOutcome(claimed);
+    });
+    el.redeemCatalog.appendChild(card);
+  });
+}
+
+function renderClaimedVault() {
+  if (!el.claimedVault) return;
+  if (!state.claimedRewards.length) {
+    el.claimedVault.innerHTML = "<div class='muted' style='font-size:12px;'>No claimed coupons yet. Spin the wheel or redeem directly above!</div>";
+    return;
+  }
+  el.claimedVault.innerHTML = "";
+  state.claimedRewards.forEach((c) => {
+    const row = document.createElement("div");
+    row.className = "log-item";
+    row.innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+        <div><strong>${esc(c.brand)}</strong> · <span style="color:var(--emerald-bright);">${esc(c.offer)}</span> <span class="muted">(${esc(c.source)})</span></div>
+        <div style="display:flex;align-items:center;gap:6px;">
+          <code>${esc(c.code)}</code>
+          <button class="btn-doom-ghost btn-copy-code" style="padding:2px 8px;font-size:11px;">Copy</button>
+        </div>
+      </div>
+      <div class="muted" style="font-size:11px;margin-top:3px;">${esc(c.steps)}</div>
+    `;
+    row.querySelector(".btn-copy-code").addEventListener("click", (e) => {
+      navigator.clipboard?.writeText(c.code);
+      e.target.textContent = "Copied ✓";
+      setTimeout(() => { e.target.textContent = "Copy"; }, 1400);
+    });
+    el.claimedVault.appendChild(row);
+  });
+}
+
+function showRewardOutcome(entry) {
+  if (!el.spinResultBox) return;
+  el.spinResultBox.classList.remove("hidden");
+  el.spinResultBox.innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+      <strong>🎉 Unlocked: ${esc(entry.brand)} — ${esc(entry.offer)}</strong>
+      <code>${esc(entry.code)}</code>
+    </div>
+    <div class="muted" style="font-size:11.5px;"><strong>Claim:</strong> ${esc(entry.steps)}</div>
+  `;
+}
+
+function initRewardsView() {
+  buildSpinWheelSvg();
+  syncXpDisplays();
+  const cur = getAvailableXp();
+  if (el.inpCalcXp) el.inpCalcXp.value = Math.min(5000, cur);
+  if (el.numCalcXp) el.numCalcXp.value = cur;
+  updateXpCalculator(cur);
+  renderRedeemCatalog();
+  renderClaimedVault();
+}
+
+el.inpCalcXp?.addEventListener("input", () => {
+  if (el.numCalcXp) el.numCalcXp.value = el.inpCalcXp.value;
+  updateXpCalculator(el.inpCalcXp.value);
+});
+el.numCalcXp?.addEventListener("input", () => {
+  if (el.inpCalcXp) el.inpCalcXp.value = Math.min(5000, Math.max(0, Number(el.numCalcXp.value || 0)));
+  updateXpCalculator(el.numCalcXp.value);
+});
+
+el.btnSpinWheel?.addEventListener("click", () => {
+  if (state.spinning || getAvailableXp() < 250) return;
+  state.spinning = true;
+  state.spentXp += 250;
+  localStorage.setItem("milo_spent_xp", String(state.spentXp));
+  syncXpDisplays();
+
+  const winIdx = Math.floor(Math.random() * REWARD_WEDGES.length);
+  const wedgeAngle = 360 / REWARD_WEDGES.length;
+  // Pointer is at top (-90 deg in SVG coord == 0 deg visual top); align center of winIdx to top
+  const targetMod = (360 - (winIdx * wedgeAngle + wedgeAngle / 2)) % 360;
+  const curMod = state.wheelAngle % 360;
+  const delta = (targetMod - curMod + 360) % 360;
+  state.wheelAngle += 1800 + delta;
+  if (el.spinWheelSvg) el.spinWheelSvg.style.transform = `rotate(${state.wheelAngle}deg)`;
+
+  setTimeout(() => {
+    state.spinning = false;
+    const item = REWARD_WEDGES[winIdx];
+    const claimed = recordClaimedReward(item, "Spin Wheel");
+    syncXpDisplays();
+    renderRedeemCatalog();
+    showRewardOutcome(claimed);
+    if (window.doomFxPulse) window.doomFxPulse(window.innerWidth / 2, window.innerHeight / 2);
+  }, 4300);
+});

@@ -321,8 +321,8 @@ async function refreshBackendStatus() {
       const reqUsed = Number(quota.user_day_requests || 0);
       const willPts = 1000 + reqUsed * 25;
       if (el.statusWill) {
-        el.statusWill.textContent = `⟡ ${willPts.toLocaleString()} · ${tokRem.toLocaleString()}`;
-        el.statusWill.title = `${tokRem.toLocaleString()} / ${tokMax.toLocaleString()} daily tokens remaining (${tokUsed.toLocaleString()} used)`;
+        el.statusWill.textContent = `⟡ XP ${willPts.toLocaleString()} · ${tokRem.toLocaleString()}`;
+        el.statusWill.title = `Click for XP Rewards & Spin Wheel · ${tokRem.toLocaleString()} / ${tokMax.toLocaleString()} daily tokens remaining`;
       }
       if (el.setQuotaNote) {
         el.setQuotaNote.textContent =
@@ -1375,6 +1375,17 @@ function startNewChat() {
 // Event Listeners
 el.btnOpenWeb?.addEventListener("click", () => {
   const hash = RUNTIME_ENV !== "production" && state.apiToken ? `#pair=${encodeURIComponent(state.apiToken)}` : "";
+  const url = `${BACKEND_BASE}/${hash}`;
+  if (chrome?.tabs?.create) {
+    chrome.tabs.create({ url });
+  } else {
+    window.open(url, "_blank", "noopener,noreferrer");
+  }
+});
+el.statusWill?.addEventListener("click", () => {
+  const hash = RUNTIME_ENV !== "production" && state.apiToken
+    ? `#pair=${encodeURIComponent(state.apiToken)}&view=rewards`
+    : "#rewards";
   const url = `${BACKEND_BASE}/${hash}`;
   if (chrome?.tabs?.create) {
     chrome.tabs.create({ url });

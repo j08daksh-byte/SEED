@@ -462,11 +462,14 @@ def test_autonomy_multi_step_planner_dedup_memory_and_failure_reporting(client, 
             "OR title LIKE 'Deploy production OAuth%' OR title LIKE 'Revise FastAPI SSE notes%'"
             ")"
         )
-    t_low = add_task(db, "Organize old bookmarks P3 30 mins")
-    t_high = add_task(db, "NovaStack interview prep P0 45 mins kal subah 10 baje")
-    t_blocked = add_task(db, "Deploy production OAuth", blocker_note="Awaiting Google Cloud client secret")
+    import uuid
+    u_plan = f"usr_plan_{uuid.uuid4().hex[:6]}"
+    t_low = add_task(db, "Organize old bookmarks P3 30 mins", user_id=u_plan)
+    t_high = add_task(db, "NovaStack interview prep P0 45 mins kal subah 10 baje", user_id=u_plan)
+    t_blocked = add_task(db, "Deploy production OAuth", blocker_note="Awaiting Google Cloud client secret", user_id=u_plan)
+    t_api = add_task(db, "Revise FastAPI SSE notes P1 15 mins")
     try:
-        plan = build_daily_execution_plan(db)
+        plan = build_daily_execution_plan(db, end_hour=23, user_id=u_plan)
         assert plan["pending_count"] >= 3
         scheduled_ids = [b["task_id"] for b in plan["scheduled_blocks"]]
         assert t_high["id"] in scheduled_ids
@@ -474,13 +477,13 @@ def test_autonomy_multi_step_planner_dedup_memory_and_failure_reporting(client, 
         # P0 high-urgency task must score higher and be scheduled before P3 low task
         assert scheduled_ids.index(t_high["id"]) < scheduled_ids.index(t_low["id"])
         assert any(u["id"] == t_blocked["id"] for u in plan["unscheduled"])
-        assert complete_task(db, t_low["id"]) is True
-        assert client.post(f"/api/v1/tasks/{t_high['id']}/complete", headers=auth_headers).status_code == 200
+        assert complete_task(db, t_low["id"], user_id=u_plan) is True
+        assert client.post(f"/api/v1/tasks/{t_api['id']}/complete", headers=auth_headers).status_code == 200
     finally:
         with db.connect() as conn:
             conn.execute(
-                "DELETE FROM tasks WHERE id IN (?, ?, ?)",
-                (t_low["id"], t_high["id"], t_blocked["id"]),
+                "DELETE FROM tasks WHERE id IN (?, ?, ?, ?)",
+                (t_low["id"], t_high["id"], t_blocked["id"], t_api["id"]),
             )
 
     # 2. ToolCallDeduplicator prevents redundant lookups within TTL
@@ -1470,6 +1473,7 @@ def test_web_workspace_assets_context_sync_and_url_guard(client, auth_headers):
     home = client.get("/")
     assert home.status_code == 200 and 'id="viewWorkspace"' in home.text and 'id="viewSpec"' in home.text
     assert 'id="tabPermissions"' in home.text and 'id="acquiredCount"' in home.text
+    assert 'id="viewRewards"' in home.text and 'id="spinWheelSvg"' in home.text
     assert 'id="doomFxCanvas"' in home.text and 'class="rail collapsed"' in home.text
 
     # Extension <-> Web tab context sync round-trip + audit log

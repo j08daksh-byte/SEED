@@ -163,17 +163,18 @@ def render_landing_page(public_base_url: str) -> str:
       <nav class="doom-tabs" aria-label="Primary Views">
         <button id="tabWorkspace" class="doom-tab active" type="button">Workspace</button>
         <button id="tabPermissions" class="doom-tab" type="button">Permissions</button>
+        <button id="tabRewards" class="doom-tab" type="button">XP Rewards</button>
         <button id="tabSpec" class="doom-tab" type="button">Spec</button>
         <a class="doom-tab" href="{safe_base}/privacy">Privacy</a>
         <a class="doom-tab" href="{safe_base}/terms">Terms</a>
       </nav>
 
       <div class="topbar-right">
-        <div id="acquiredPill" class="acquired-pill" title="Session Willpower &amp; Exact Remaining Daily Tokens">
-          <span>⟡ WILL</span>
+        <button id="acquiredPill" class="acquired-pill" type="button" title="Click to open XP Rewards, Spin Wheel &amp; Coupon Calculator">
+          <span>⟡ XP</span>
           <span id="acquiredCount" class="acquired-num">1,000</span>
           <span id="acquiredLeft" class="acquired-left">—</span>
-        </div>
+        </button>
         <button id="btnStatusChip" class="status-chip" type="button" title="Connection &amp; Auth">
           <span id="statusDot" class="dot"></span>
           <span id="statusLabel">Connecting</span>
@@ -338,6 +339,84 @@ def render_landing_page(public_base_url: str) -> str:
         <div class="doom-card">
           <h3>◈ Action &amp; Security Ledger</h3>
           <div id="permAuditList" class="log-list"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- View 2B: XP Rewards, Spin Wheel, Calculator & Claim Flow -->
+    <section id="viewRewards" class="panel-view hidden">
+      <div class="panel-wrap">
+        <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;">
+          <div>
+            <div class="hero-kicker" style="margin-bottom:4px;">SOVEREIGN LOYALTY // SAMPLE REWARD SHOWCASE</div>
+            <h2 style="margin:0;font-size:22px;">Convert Your Chat XP Into Partner Coupons &amp; Perks</h2>
+          </div>
+          <div style="display:flex;align-items:center;gap:10px;">
+            <div class="xp-wallet-badge">
+              <span class="muted" style="font-size:11px;">AVAILABLE</span>
+              <strong id="rewWalletXp" style="color:var(--brass-bright);font-family:var(--font-mono);font-size:16px;">1,000 XP</strong>
+            </div>
+            <button id="btnBackToChat" class="btn-doom-ghost" type="button">← Back to Chat</button>
+          </div>
+        </div>
+
+        <div class="rewards-grid">
+          <!-- Spin Wheel Card -->
+          <div class="doom-card wheel-card">
+            <div style="display:flex;align-items:center;justify-content:space-between;width:100%;">
+              <h3 style="margin:0;">⟡ Sovereign Spin Wheel</h3>
+              <span class="card-tag brass">250 XP / SPIN</span>
+            </div>
+            <p class="muted" style="margin:4px 0 12px;font-size:12.5px;">Spin to win partner discounts, bonus XP, or lifestyle vouchers.</p>
+
+            <div class="wheel-stage">
+              <div class="wheel-pointer" aria-hidden="true">▼</div>
+              <svg id="spinWheelSvg" class="wheel-svg" viewBox="0 0 320 320"></svg>
+              <button id="btnSpinWheel" class="wheel-center-btn" type="button">SPIN<br/><small>250 XP</small></button>
+            </div>
+
+            <div id="spinResultBox" class="spin-result hidden"></div>
+          </div>
+
+          <!-- XP-to-Coupons Interactive Calculator & How to Claim -->
+          <div style="display:flex;flex-direction:column;gap:14px;">
+            <div class="doom-card">
+              <h3 style="margin:0 0 8px;">⌖ XP-to-Rewards Calculator</h3>
+              <p class="muted" style="margin:0 0 10px;font-size:12.5px;">Slide or enter XP to calculate spins, tier level, and instant brand vouchers you can unlock:</p>
+              <div style="display:flex;align-items:center;gap:10px;margin-bottom:8px;">
+                <input id="inpCalcXp" type="range" min="0" max="5000" step="50" value="1000" style="flex:1;accent-color:#18b87a;" />
+                <input id="numCalcXp" type="number" min="0" max="50000" step="50" value="1000" class="doom-input" style="width:92px;text-align:right;font-family:var(--font-mono);" />
+              </div>
+              <div id="calcSummary" class="calc-grid"></div>
+              <div style="margin-top:10px;font-size:11.5px;color:var(--text-muted);border-top:1px solid var(--steel);padding-top:8px;">
+                <strong>How to earn XP:</strong> Chat turn (+25 XP) · Tool step (+10 XP) · Tab sync (+15 XP) · Confirmed email (+35 XP)
+              </div>
+            </div>
+
+            <div class="doom-card">
+              <h3 style="margin:0 0 8px;">⛨ How to Claim Your Coupon</h3>
+              <ol style="margin:0;padding-left:18px;font-size:12.5px;color:var(--text-muted);line-height:1.7;">
+                <li>Chat with MILO or analyze pages to accumulate <strong>XP</strong> automatically.</li>
+                <li>Spin the wheel (<code>250 XP</code>) or redeem directly from the catalog below.</li>
+                <li>Copy your unique generated sample code from <strong>My Claimed Rewards</strong> and apply at checkout.</li>
+              </ol>
+            </div>
+          </div>
+        </div>
+
+        <!-- Direct Redeem Store -->
+        <div class="doom-card">
+          <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:10px;">
+            <h3 style="margin:0;">◈ Direct Redeem Partner Perks (Sample Catalog)</h3>
+            <span class="muted" style="font-size:11.5px;">Illustrative demo partner offers for hackathon showcase</span>
+          </div>
+          <div id="redeemCatalog" class="redeem-grid"></div>
+        </div>
+
+        <!-- Claimed Vault -->
+        <div class="doom-card">
+          <h3 style="margin:0 0 10px;">✓ My Claimed Coupons</h3>
+          <div id="claimedVault" class="log-list"></div>
         </div>
       </div>
     </section>

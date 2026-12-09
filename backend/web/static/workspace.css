@@ -182,20 +182,143 @@ a:hover { text-decoration: underline; }
   gap: 8px;
 }
 
-/* Acquired Aureole Telemetry Counter (Top Right) */
+/* Acquired / XP Telemetry Counter (Top Right - Clickable) */
 .acquired-pill {
   display: inline-flex;
   align-items: center;
   gap: 7px;
   padding: 4px 11px;
   border-radius: 5px;
-  border: 1px solid rgba(201, 166, 107, 0.34);
-  background: linear-gradient(135deg, rgba(201, 166, 107, 0.1), rgba(10, 126, 83, 0.08));
+  border: 1px solid rgba(201, 166, 107, 0.36);
+  background: linear-gradient(135deg, rgba(201, 166, 107, 0.12), rgba(10, 126, 83, 0.1));
   font-size: 11.5px;
+  font-family: var(--font-sans);
   letter-spacing: 0.05em;
   color: var(--brass-bright);
-  cursor: default;
-  transition: border-color 0.2s, transform 0.2s;
+  cursor: pointer;
+  transition: border-color 0.2s, transform 0.2s, box-shadow 0.2s;
+}
+.acquired-pill:hover {
+  border-color: var(--emerald-bright);
+  box-shadow: 0 0 12px rgba(24, 184, 122, 0.22);
+}
+
+/* Rewards & Spin Wheel Page */
+.xp-wallet-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  border-radius: 5px;
+  border: 1px solid rgba(201, 166, 107, 0.38);
+  background: rgba(12, 20, 16, 0.9);
+}
+
+.rewards-grid {
+  display: grid;
+  grid-template-columns: minmax(300px, 1.05fr) minmax(280px, 1fr);
+  gap: 16px;
+}
+
+.wheel-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.wheel-stage {
+  position: relative;
+  width: 280px;
+  height: 280px;
+  margin: 6px auto 12px;
+  display: grid;
+  place-items: center;
+}
+
+.wheel-pointer {
+  position: absolute;
+  top: -10px;
+  left: 50%;
+  transform: translateX(-50%);
+  color: var(--brass-bright);
+  font-size: 20px;
+  z-index: 5;
+  text-shadow: 0 2px 10px rgba(0, 0, 0, 0.9);
+}
+
+.wheel-svg {
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  border: 2px solid rgba(201, 166, 107, 0.48);
+  box-shadow: 0 0 28px rgba(24, 184, 122, 0.2), inset 0 0 18px rgba(0, 0, 0, 0.7);
+  transition: transform 4.2s cubic-bezier(0.14, 0.85, 0.22, 1);
+}
+
+.wheel-center-btn {
+  position: absolute;
+  width: 66px;
+  height: 66px;
+  border-radius: 50%;
+  border: 2px solid var(--brass-bright);
+  background: radial-gradient(circle, #0d5c3e, #05160f);
+  color: var(--text);
+  font-weight: 700;
+  font-size: 12px;
+  line-height: 1.15;
+  cursor: pointer;
+  z-index: 4;
+  box-shadow: 0 0 18px rgba(0, 0, 0, 0.85);
+  transition: transform 0.15s, filter 0.15s;
+}
+.wheel-center-btn:hover { transform: scale(1.06); filter: brightness(1.15); }
+.wheel-center-btn:disabled { opacity: 0.55; cursor: not-allowed; }
+.wheel-center-btn small { font-size: 9.5px; color: var(--brass-bright); font-weight: 600; }
+
+.spin-result {
+  width: 100%;
+  background: rgba(24, 184, 122, 0.11);
+  border: 1px solid rgba(24, 184, 122, 0.36);
+  border-radius: 6px;
+  padding: 10px 12px;
+  font-size: 12.5px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.calc-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+.calc-stat {
+  background: rgba(5, 9, 8, 0.8);
+  border: 1px solid var(--steel);
+  border-radius: 5px;
+  padding: 8px 10px;
+}
+.calc-stat-val { font-family: var(--font-mono); font-size: 15px; font-weight: 700; color: var(--emerald-bright); }
+.calc-stat-lbl { font-size: 10.5px; color: var(--text-muted); }
+
+.redeem-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 10px;
+}
+.redeem-card {
+  background: rgba(5, 9, 8, 0.82);
+  border: 1px solid var(--steel);
+  border-radius: 6px;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+@media (max-width: 780px) {
+  .rewards-grid { grid-template-columns: 1fr; }
 }
 .acquired-pill.bump {
   border-color: var(--emerald-bright);
