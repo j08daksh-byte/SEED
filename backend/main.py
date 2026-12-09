@@ -910,6 +910,8 @@ def save_latest_context(
         "synced_at": datetime.now(timezone.utc).isoformat(),
     }
     db.set_user_setting(user.user_id, "latest_page_context", json.dumps(payload, ensure_ascii=False))
+    if payload["url"]:
+        db.log_event("context_synced", {"user_id": user.user_id, "url": payload["url"], "title": payload["title"]})
     return {"synced": True, "url": payload["url"], "title": payload["title"], "synced_at": payload["synced_at"]}
 
 
@@ -989,4 +991,86 @@ async def navigator_fetch_page(
         "extractedItems": [],
     }
     db.set_user_setting(user.user_id, "latest_page_context", json.dumps({**page, "synced_at": datetime.now(timezone.utc).isoformat()}, ensure_ascii=False))
+    db.log_event("page_fetched", {"user_id": user.user_id, "url": final_url, "title": title})
     return {"ok": True, "page": page}
+
+
+@app.get("/api/v1/audit/permissions")
+def permissions_and_logs(user: AuthenticatedUser = Depends(require_auth)) -> dict[str, Any]:
+    """Return user-scoped site permissions/fetches, mailbox threads log, and recent action audit log."""
+    gmail_status = gmail_service.get_status(user_id=user.user_id)
+    logged_emails: list[dict[str, Any]] = []
+    if gmail_status.get("connected") or gmail_status.get("demo_mode"):
+        try:
+            mail_res = gmail_service.search_messages(query="in:inbox", max_results=8, user_id=user.user_id)
+            logged_emails = [
+                {
+                    "id": m.get("id", ""),
+                    "subject": m.get("subject", "(No subject)"),
+                    "from": m.get("from", ""),
+                    "date": m.get("date", ""),
+                    "unread": bool(m.get("unread")),
+                }
+                for m in (mail_res.get("results") or [])[:8]
+            ]
+        except Exception:
+            logged_emails = []
+
+    raw_ctx = db.get_user_setting(user.user_id, "latest_page_context")
+    active_ctx = None
+    if raw_ctx:
+        try:
+            parsed_ctx = json.loads(raw_ctx)
+            active_ctx = {
+                "url": parsed_ctx.get("url", ""),
+                "title": parsed_ctx.get("title", ""),
+                "synced_at": parsed_ctx.get("synced_at", ""),
+            }
+        except Exception:
+            active_ctx = None
+
+    fetched_sites: list[dict[str, str]] = []
+    seen_urls: set[str] = set()
+    audit_events: list[dict[str, Any]] = []
+    with db.connect() as conn:
+        rows = conn.execute(
+            "SELECT event_type, detail_json, created_at FROM audit_log ORDER BY id DESC LIMIT 80"
+        ).fetchall()
+    for r in rows:
+        try:
+            detail = json.loads(r["detail_json"] or "{}")
+        except Exception:
+            detail = {}
+        ev_uid = detail.get("user_id")
+        if ev_uid is not None and ev_uid != user.user_id:
+            continue
+        if user.user_id != "local_default" and ev_uid != user.user_id:
+            continue
+        if r["event_type"] in ("context_synced", "page_fetched") and detail.get("url"):
+            u = str(detail["url"])
+            if u not in seen_urls and len(fetched_sites) < 12:
+                seen_urls.add(u)
+                fetched_sites.append({
+                    "url": u,
+                    "title": str(detail.get("title") or u),
+                    "source": "Extension Sync" if r["event_type"] == "context_synced" else "Web Fetch",
+                    "at": r["created_at"],
+                })
+        if len(audit_events) < 20:
+            safe_detail = {k: v for k, v in detail.items() if k not in ("user_id", "api_token", "access_token")}
+            audit_events.append({
+                "event": r["event_type"],
+                "detail": safe_detail,
+                "at": r["created_at"],
+            })
+
+    convs = db.list_conversations(limit=50, user_id=user.user_id)
+    total_msgs = sum(int(c.get("message_count") or 0) for c in convs)
+    return {
+        "gmail": gmail_status,
+        "logged_emails": logged_emails,
+        "active_synced_tab": active_ctx,
+        "fetched_sites": fetched_sites,
+        "audit_events": audit_events,
+        "acquired_points": 1000 + len(convs) * 40 + total_msgs * 25 + len(fetched_sites) * 15,
+    }

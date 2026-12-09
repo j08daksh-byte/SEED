@@ -47,26 +47,31 @@
     <!-- Main Chat Feed -->
     <main id="chatFeed" class="chat-feed">
       <div id="emptyState" class="empty-state">
-        <h1>How can I help?</h1>
-        <p class="hero-sub">
-          Grounded answers across your active browser tab, Gmail, documents, and web search in English, Hindi, or Hinglish.
-        </p>
+        <div class="sp-eclipse" aria-hidden="true">
+          <svg viewBox="0 0 80 80" fill="none">
+            <circle cx="40" cy="40" r="36" stroke="rgba(201,166,107,0.36)" stroke-width="1" stroke-dasharray="4 5"/>
+            <polygon points="40,10 66,56 14,56" stroke="rgba(24,184,122,0.3)" stroke-width="1"/>
+          </svg>
+          <div class="sp-eclipse-core"></div>
+        </div>
+        <div class="sp-kicker">SANCTUM // MILO</div>
+        <h1>What shall we execute?</h1>
         <div class="quick-grid">
           <button class="quick-card" data-prompt="Check my important emails, deadlines, and draft replies for my confirmation.">
-            <span class="qc-tag">INBOX</span>
-            <span class="qc-text">Important emails &amp; reply drafts</span>
+            <span class="qc-tag">⛨ INBOX</span>
+            <span class="qc-text">Emails &amp; drafts</span>
           </button>
           <button class="quick-card" data-prompt="Summarize what this page contains and suggest the most useful next action." data-capture="true">
-            <span class="qc-tag">THIS PAGE</span>
-            <span class="qc-text">Understand active tab</span>
+            <span class="qc-tag">◎ TAB LENS</span>
+            <span class="qc-text">Analyze tab</span>
           </button>
           <button class="quick-card" data-prompt="Amazon par ₹1500 ke andar best power bank find karo.">
-            <span class="qc-tag">SHOPPING</span>
-            <span class="qc-text">₹1500 power bank on Amazon</span>
+            <span class="qc-tag">⌖ AMAZON</span>
+            <span class="qc-text">Under ₹1500</span>
           </button>
           <button class="quick-card" data-prompt="Build my prioritized P0-P3 daily plan from saved tasks and schedule.">
-            <span class="qc-tag">PLANNER</span>
-            <span class="qc-text">Prioritized daily plan</span>
+            <span class="qc-tag">◈ PLAN</span>
+            <span class="qc-text">Daily schedule</span>
           </button>
         </div>
       </div>

@@ -519,7 +519,7 @@ function createAssistantTurnContainer() {
 
   const liveStatus = document.createElement("div");
   liveStatus.className = "live-status-line hidden";
-  liveStatus.innerHTML = `<span class="live-pulse-dot"></span><span class="live-status-text"></span>`;
+  liveStatus.innerHTML = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" style="animation:spSpin 2s linear infinite;flex-shrink:0;"><circle cx="12" cy="12" r="10" stroke="rgba(201,166,107,0.45)" stroke-width="1.4" stroke-dasharray="4 3"/><circle cx="12" cy="12" r="6" stroke="#18b87a" stroke-width="1.6" stroke-dasharray="14 6"/></svg><span class="live-status-text" style="color:var(--brass);"></span>`;
 
   const contentDiv = document.createElement("div");
   contentDiv.className = "msg-content";

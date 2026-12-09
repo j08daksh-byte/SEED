@@ -131,119 +131,130 @@ def render_landing_page(public_base_url: str) -> str:
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>MILO — Sovereign AI Browser Companion</title>
+  <title>MILO — Sovereign Companion</title>
   <meta name="description" content="Grounded multilingual browser companion with live extension tab sync, Gmail OAuth 2.0 workflows, document intelligence, and human-confirmed actions." />
   {extra_meta}
   <link rel="stylesheet" href="/web-assets/workspace.css" />
 </head>
 <body>
-  <div class="sov-shell">
-    <header class="sov-topbar">
-      <div style="display:flex;align-items:center;gap:12px;">
+  <div id="doomLoader" class="doom-loader" aria-hidden="true">
+    <div class="loader-ring">
+      <svg class="loader-svg" viewBox="0 0 80 80" fill="none">
+        <circle cx="40" cy="40" r="36" stroke="rgba(201,166,107,0.45)" stroke-width="1" stroke-dasharray="6 4" />
+        <circle cx="40" cy="40" r="28" stroke="#18b87a" stroke-width="1.5" stroke-dasharray="48 16" />
+        <polygon points="40,6 44,14 36,14" fill="#c9a66b" />
+        <polygon points="40,74 44,66 36,66" fill="#c9a66b" />
+      </svg>
+      <div class="loader-core"></div>
+    </div>
+  </div>
+
+  <div class="doom-shell">
+    <header class="doom-topbar">
+      <div class="brand-group">
         <button id="btnToggleRail" class="icon-btn" title="Toggle Sidebar" aria-label="Toggle Sidebar">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="9" y1="3" x2="9" y2="21"/></svg>
         </button>
-        <div class="sov-brand">
-          <div class="sov-sigil" aria-hidden="true"><span class="sov-sigil-core"></span></div>
+        <div class="doom-brand">
+          <div class="doom-visor" aria-hidden="true">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none">
+              <path d="M4 7L12 3L20 7V15L12 21L4 15V7Z" stroke="#c9a66b" stroke-width="1.6"/>
+              <path d="M7.5 11L10.5 12L12 10.5L13.5 12L16.5 11" stroke="#18b87a" stroke-width="1.8" stroke-linecap="round"/>
+            </svg>
+          </div>
           <span>MILO</span>
         </div>
       </div>
 
-      <nav class="sov-tabs" aria-label="Primary Views">
-        <button id="tabWorkspace" class="sov-tab active" type="button">Workspace</button>
-        <button id="tabSpec" class="sov-tab" type="button">Architecture &amp; Spec</button>
-        <a class="sov-tab" href="{safe_base}/privacy">Privacy</a>
-        <a class="sov-tab" href="{safe_base}/terms">Terms</a>
+      <nav class="doom-tabs" aria-label="Primary Views">
+        <button id="tabWorkspace" class="doom-tab active" type="button">Workspace</button>
+        <button id="tabPermissions" class="doom-tab" type="button">Permissions</button>
+        <button id="tabSpec" class="doom-tab" type="button">Spec</button>
+        <a class="doom-tab" href="{safe_base}/privacy">Privacy</a>
+        <a class="doom-tab" href="{safe_base}/terms">Terms</a>
       </nav>
 
-      <div class="sov-top-right">
+      <div class="topbar-right">
+        <div id="acquiredPill" class="acquired-pill" title="Willpower Acquired &amp; Remaining Daily Requests">
+          <span>⟡ ACQUIRED</span>
+          <span id="acquiredCount" class="acquired-num">1,000</span>
+          <span id="acquiredLeft" class="acquired-left">800 left</span>
+        </div>
         <button id="btnStatusChip" class="status-chip" type="button" title="Connection &amp; Auth">
           <span id="statusDot" class="dot"></span>
           <span id="statusLabel">Connecting</span>
         </button>
-        <button id="btnOpenSettings" class="icon-btn" title="Workspace Settings" aria-label="Settings">
+        <button id="btnOpenSettings" class="icon-btn" title="Settings" aria-label="Settings">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.77 1.02 1.41 1.11H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
         </button>
       </div>
     </header>
 
-    <!-- View 1: Interactive Sovereign Web Workspace -->
+    <!-- View 1: ChatGPT-Clean Sovereign Workspace -->
     <section id="viewWorkspace" class="workspace-view">
       <aside id="rail" class="rail">
-        <button id="btnNewThread" class="rail-new-btn" type="button">+ New Thread</button>
+        <button id="btnNewThread" class="rail-new-btn" type="button">
+          <span>+ New Thread</span>
+          <span style="color:var(--brass);font-size:11px;">⌘</span>
+        </button>
 
-        <div>
-          <p class="rail-section-label">Extension Tab Sync</p>
-          <div class="sync-card">
-            <div id="syncTitle" class="sync-title">No tab synced yet</div>
-            <div id="syncUrl" class="sync-url">Click + Page in Edge/Chrome or fetch a URL</div>
-            <div style="display:flex;gap:6px;">
-              <button id="btnTogglePageAttach" class="btn-sov-ghost" style="flex:1;padding:4px 8px;font-size:11.5px;" disabled>Attach</button>
-              <button id="btnRefreshSync" class="btn-sov-ghost" style="padding:4px 8px;font-size:11.5px;" title="Pull latest synced tab">↻ Sync</button>
+        <div class="sync-compact">
+          <div class="sync-row-head">
+            <span>◎ Tab Lens</span>
+            <div style="display:flex;gap:4px;">
+              <button id="btnTogglePageAttach" class="btn-doom-ghost" style="padding:2px 7px;font-size:10.5px;" disabled>Attach</button>
+              <button id="btnRefreshSync" class="btn-doom-ghost" style="padding:2px 6px;font-size:10.5px;" title="Sync from Extension">↻</button>
             </div>
-            <div class="url-fetch-row">
-              <input id="inpPublicUrl" class="sov-input" type="url" placeholder="https://... attach webpage" style="font-size:11.5px;padding:5px 7px;" />
-              <button id="btnFetchUrl" class="btn-sov-primary" style="padding:5px 9px;font-size:11.5px;">Fetch</button>
-            </div>
+          </div>
+          <div id="syncTitle" class="sync-title">No active tab synced</div>
+          <div id="syncUrl" class="sync-title muted" style="font-size:10.5px;font-family:var(--font-mono);"></div>
+          <div class="url-row">
+            <input id="inpPublicUrl" class="doom-input" type="url" placeholder="https://..." />
+            <button id="btnFetchUrl" class="btn-doom-primary" style="padding:5px 9px;font-size:11px;">Fetch</button>
           </div>
         </div>
 
-        <div>
-          <p class="rail-section-label">Quick Workflows</p>
-          <div class="quick-list">
-            <button class="rail-action" data-prompt="Check my important emails, deadlines, and draft replies for my confirmation."><span>Inbox &amp; Deadlines</span><span class="rail-action-tag">MAIL</span></button>
-            <button class="rail-action" data-prompt="Amazon par ₹1500 ke andar best power bank find karo."><span>Budget Research</span><span class="rail-action-tag">NAV</span></button>
-            <button class="rail-action" data-prompt="Build my prioritized P0-P3 daily plan from saved tasks and schedule."><span>Daily Execution Plan</span><span class="rail-action-tag">PLAN</span></button>
-            <button class="rail-action" data-action="upload"><span>Analyze Resume / PDF</span><span class="rail-action-tag">DOC</span></button>
-          </div>
-        </div>
+        <div class="rail-label">Chronicle</div>
+        <div id="historyList" class="history-scroll"></div>
 
-        <div style="flex:1;display:flex;flex-direction:column;min-height:0;">
-          <p class="rail-section-label">Recent Threads</p>
-          <div id="historyList" class="history-scroll"></div>
-        </div>
-
-        <div class="rail-footer">
-          <div id="railGmailLabel">Mail: —</div>
-          <div id="quotaLabel">Daily usage: —</div>
-          <div class="quota-bar-bg"><div id="quotaBarFill" class="quota-bar-fill"></div></div>
-        </div>
+        <div class="rail-foot" id="railGmailLabel">Mail: —</div>
       </aside>
 
       <main class="stage">
         <div id="stageBanner" class="stage-banner hidden">
           <span id="stageBannerText">Unlock workspace to begin.</span>
-          <button id="btnBannerUnlock" class="btn-sov-primary" type="button">Unlock / Sign In</button>
+          <button id="btnBannerUnlock" class="btn-doom-primary" type="button">Unlock</button>
         </div>
 
         <div id="chatScroll" class="chat-scroll">
           <div id="chatColumn" class="chat-column">
             <div id="emptyHero" class="empty-hero">
-              <div class="empty-kicker">SOVEREIGN BROWSER COMPANION</div>
-              <h1>Focused execution across your tabs, inbox, and research.</h1>
-              <p>
-                Ask in English, Hindi, or Hinglish. Sync your active Edge/Chrome tab seamlessly, analyze PDFs &amp; job listings, compare products within budget, or triage Gmail with explicit human approval.
-              </p>
-              <div class="starter-grid">
-                <button class="starter-card" data-prompt="Check my important emails, deadlines, and draft replies for my confirmation.">
-                  <span class="starter-tag">MILO MAIL</span>
-                  <span class="starter-title">Inbox Triage &amp; Reply Drafts</span>
-                  <span class="starter-desc">Surface urgent threads, deadlines, and prepare editable replies.</span>
+              <div class="eclipse-emblem" aria-hidden="true">
+                <svg class="eclipse-outer" viewBox="0 0 100 100" fill="none">
+                  <circle cx="50" cy="50" r="46" stroke="rgba(201,166,107,0.34)" stroke-width="1" stroke-dasharray="4 6" />
+                  <circle cx="50" cy="4" r="2" fill="#c9a66b" />
+                  <circle cx="50" cy="96" r="2" fill="#c9a66b" />
+                </svg>
+                <svg class="eclipse-inner" viewBox="0 0 100 100" fill="none">
+                  <polygon points="50,8 88,72 12,72" stroke="rgba(24,184,122,0.32)" stroke-width="1" />
+                  <polygon points="50,92 88,28 12,28" stroke="rgba(201,166,107,0.22)" stroke-width="1" />
+                </svg>
+                <div class="eclipse-ring"></div>
+              </div>
+              <div class="hero-kicker">LATVERIAN SANCTUM // MILO</div>
+              <h1>What shall we execute?</h1>
+              <div class="starter-chips">
+                <button class="starter-chip" data-prompt="Check my important emails, deadlines, and draft replies for my confirmation.">
+                  <span class="chip-rune">⛨</span><span>Inbox &amp; Deadlines</span>
                 </button>
-                <button class="starter-card" data-sync="true" data-prompt="Summarize the synced webpage, list verified facts vs recommendations, and suggest next steps.">
-                  <span class="starter-tag">PAGE LENS</span>
-                  <span class="starter-title">Analyze Synced Browser Tab</span>
-                  <span class="starter-desc">Ground answers directly in your latest Edge capture or fetched URL.</span>
+                <button class="starter-chip" data-sync="true" data-prompt="Summarize the synced webpage, list verified facts vs recommendations, and suggest next steps.">
+                  <span class="chip-rune">◎</span><span>Analyze Synced Tab</span>
                 </button>
-                <button class="starter-card" data-prompt="Amazon par ₹1500 ke andar best power bank find karo.">
-                  <span class="starter-tag">NAVIGATOR</span>
-                  <span class="starter-title">Guided Shopping &amp; Comparison</span>
-                  <span class="starter-desc">Parse budget intent, inspect live listings, and compare trade-offs.</span>
+                <button class="starter-chip" data-prompt="Amazon par ₹1500 ke andar best power bank find karo.">
+                  <span class="chip-rune">⌖</span><span>Amazon Under ₹1500</span>
                 </button>
-                <button class="starter-card" data-prompt="Build my prioritized P0-P3 daily plan from saved tasks and schedule.">
-                  <span class="starter-tag">EXECUTION</span>
-                  <span class="starter-title">Prioritized Daily Schedule</span>
-                  <span class="starter-desc">Organize tasks and generate calendar-ready blocks &amp; briefings.</span>
+                <button class="starter-chip" data-prompt="Build my prioritized P0-P3 daily plan from saved tasks and schedule.">
+                  <span class="chip-rune">◈</span><span>Daily Execution Plan</span>
                 </button>
               </div>
             </div>
@@ -255,26 +266,26 @@ def render_landing_page(public_base_url: str) -> str:
             <div id="suggestRow" class="suggest-row hidden"></div>
             <div id="attachRow" class="attach-row hidden"></div>
             <div class="composer-box">
-              <textarea id="chatInput" rows="1" placeholder="Command MILO (English, Hindi, or Hinglish)..." aria-label="Command MILO"></textarea>
+              <textarea id="chatInput" rows="1" placeholder="Speak your command..." aria-label="Command MILO"></textarea>
               <div class="composer-controls">
-                <div style="display:flex;align-items:center;gap:8px;">
-                  <select id="langSelect" class="sov-select" title="Response Language">
+                <div style="display:flex;align-items:center;gap:6px;">
+                  <select id="langSelect" class="doom-select" title="Language">
                     <option value="auto">Auto</option>
                     <option value="en">EN</option>
                     <option value="hinglish">Hinglish</option>
                     <option value="hi">हिंदी</option>
                   </select>
                   <input id="inpFileUpload" type="file" class="hidden" accept=".pdf,.csv,.txt,.md,.json,.py,.js,.png,.jpg,.jpeg,.webp" />
-                  <button id="btnAttachFile" class="icon-btn" title="Attach PDF, Resume, CSV, or Code" aria-label="Attach file">
+                  <button id="btnAttachFile" class="icon-btn" title="Attach Document or Image" aria-label="Attach file">
                     <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
                   </button>
-                  <button id="btnVoice" class="icon-btn" title="Voice Dictation" aria-label="Voice input">
+                  <button id="btnVoice" class="icon-btn" title="Voice Input" aria-label="Voice input">
                     <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/></svg>
                   </button>
                 </div>
                 <div style="display:flex;align-items:center;gap:8px;">
-                  <button id="btnStop" class="btn-sov-ghost hidden" style="color:var(--red);border-color:rgba(248,113,113,0.4);">Stop</button>
-                  <button id="btnSend" class="btn-sov-primary">Execute</button>
+                  <button id="btnStop" class="btn-doom-ghost hidden" style="color:var(--red);border-color:rgba(248,113,113,0.4);">Halt</button>
+                  <button id="btnSend" class="btn-doom-primary">Execute ▸</button>
                 </div>
               </div>
             </div>
@@ -283,84 +294,115 @@ def render_landing_page(public_base_url: str) -> str:
       </main>
     </section>
 
-    <!-- View 2: Architecture, Capabilities & Google API Policy Spec -->
-    <section id="viewSpec" class="spec-view hidden">
-      <div class="spec-wrap">
-        <div class="spec-hero">
-          <span style="display:inline-block;padding:4px 10px;border-radius:4px;border:1px solid rgba(200,169,110,0.35);background:rgba(200,169,110,0.1);color:var(--brass);font-size:11px;font-weight:700;letter-spacing:0.09em;">MANIFEST V3 + UNIFIED WEB ARCHITECTURE</span>
-          <h1>Grounded autonomy with deterministic speed and explicit human control.</h1>
-          <p class="muted" style="font-size:16px;max-width:740px;">
-            MILO pairs a lightweight Manifest V3 Edge/Chrome side panel with this full-screen Sovereign Web Workspace over a local-first FastAPI &amp; SQLite runtime — sharing live tab captures, encrypted Gmail OAuth 2.0 sessions, and zero-token deterministic execution paths.
-          </p>
-          <div style="display:flex;gap:12px;flex-wrap:wrap;margin-top:20px;">
-            <a class="btn-sov-primary" href="{safe_base}/privacy">Privacy Policy</a>
-            <a class="btn-sov-ghost" href="{safe_base}/terms">Terms of Service</a>
-            <a class="btn-sov-ghost" href="https://github.com/j08daksh-byte/SEED" target="_blank" rel="noopener noreferrer">GitHub Repository</a>
+    <!-- View 2: Granted Permissions, Fetched Sites & Logged Emails -->
+    <section id="viewPermissions" class="panel-view hidden">
+      <div class="panel-wrap">
+        <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;">
+          <div>
+            <div class="hero-kicker" style="margin-bottom:4px;">AUTHORIZATION &amp; AUDIT</div>
+            <h2 style="margin:0;font-size:22px;">Granted Permissions, Sites &amp; Mailbox Logs</h2>
+          </div>
+          <div style="display:flex;gap:8px;">
+            <button id="btnRevokeTabContext" class="btn-doom-ghost" type="button">Revoke Active Tab</button>
+            <button id="btnRefreshAudit" class="btn-doom-primary" type="button">↻ Refresh Ledger</button>
           </div>
         </div>
 
-        <div class="spec-grid">
-          <div class="spec-card">
-            <h3>1. Extension ↔ Web Sync</h3>
-            <p>Explicitly captured active tabs (+ Page via Mozilla Readability) sync directly to this workspace so you can inspect LinkedIn jobs or Amazon listings across either surface.</p>
+        <div class="panel-grid">
+          <div class="doom-card">
+            <h3>◎ Permitted &amp; Fetched Sites</h3>
+            <div id="permActiveSite" class="log-item" style="margin-bottom:10px;">Loading active sync...</div>
+            <div id="permFetchedList" class="log-list"></div>
           </div>
-          <div class="spec-card">
-            <h3>2. MILO Mail (OAuth 2.0)</h3>
-            <p>Minimum <code>gmail.modify</code> scope with Fernet per-user encryption, local privacy separation, editable confirmation cards, duplicate-send protection, and SHA-256 receipts.</p>
-          </div>
-          <div class="spec-card">
-            <h3>3. Bounded Web Navigator</h3>
-            <p>Parses natural Hindi/Hinglish/English budget constraints, prepares clean merchant searches, extracts visible DOM listings without CAPTCHA bypass, and builds grounded comparisons.</p>
-          </div>
-          <div class="spec-card">
-            <h3>4. Zero-Token Fast Paths</h3>
-            <p>Greetings, search link preparation, inbox listings, task capture, calendar reminders, and daily P0–P3 schedules execute deterministically in ~15ms using zero LLM quota.</p>
+
+          <div class="doom-card">
+            <h3>⛨ Mailbox Access &amp; Logged Emails</h3>
+            <div id="permMailMeta" class="log-item" style="margin-bottom:10px;">Loading Gmail scope...</div>
+            <div id="permEmailsList" class="log-list"></div>
           </div>
         </div>
 
-        <div class="spec-card" style="padding:26px;">
-          <h2 style="margin-top:0;">Google API Limited-Use &amp; Security Architecture</h2>
-          <ul style="color:var(--muted);padding-left:20px;line-height:1.75;">
-            <li><strong>Per-User Isolation:</strong> Every account uses scrypt password hashing, signed Bearer JWT sessions with revocation (<code>/api/v1/auth/logout</code>), and per-user data scoping across conversations, tasks, exports, memory, and encrypted OAuth tokens.</li>
-            <li><strong>Explicit Human Confirmation:</strong> External actions such as sending Gmail replies or filling web forms pause on an editable review card before execution.</li>
-            <li><strong>Google API User Data Policy:</strong> Access and transfer of information received from Google APIs adheres strictly to the <a href="https://developers.google.com/terms/api-services-user-data-policy" target="_blank" rel="noopener noreferrer">Google API Services User Data Policy</a>, including the Limited Use requirements. Live mailbox content is blocked from external AI providers unless zero-retention/no-training compliance (<code>MILO_PROVIDER_NO_TRAINING_CONFIRMED=true</code>) or local inference is active.</li>
-            <li><strong>Self-Service Deletion:</strong> Users can disconnect Gmail or permanently delete their account and all stored artifacts directly via Settings (<code>DELETE /api/v1/account</code>).</li>
+        <div class="doom-card">
+          <h3>◈ Action &amp; Security Ledger</h3>
+          <div id="permAuditList" class="log-list"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- View 3: Architecture & Spec (Google API Policy Compliant) -->
+    <section id="viewSpec" class="panel-view hidden">
+      <div class="panel-wrap">
+        <div>
+          <div class="hero-kicker" style="margin-bottom:4px;">MANIFEST V3 // UNIFIED ARCHITECTURE</div>
+          <h1 style="margin:0 0 10px;font-size:28px;">Grounded autonomy with zero-token deterministic speed.</h1>
+          <div style="display:flex;gap:10px;flex-wrap:wrap;">
+            <a class="btn-doom-primary" href="{safe_base}/privacy">Privacy Policy</a>
+            <a class="btn-doom-ghost" href="{safe_base}/terms">Terms of Service</a>
+            <a class="btn-doom-ghost" href="https://github.com/j08daksh-byte/SEED" target="_blank" rel="noopener noreferrer">GitHub</a>
+          </div>
+        </div>
+
+        <div class="panel-grid">
+          <div class="doom-card">
+            <h3>Extension ↔ Web Sync</h3>
+            <p class="muted" style="margin:0;font-size:13px;">Active tabs captured via + Page sync directly across extension and website — zero passive tracking.</p>
+          </div>
+          <div class="doom-card">
+            <h3>MILO Mail (OAuth 2.0)</h3>
+            <p class="muted" style="margin:0;font-size:13px;">Minimum <code>gmail.modify</code> scope, Fernet token encryption, editable confirmation cards, and SHA-256 send receipts.</p>
+          </div>
+          <div class="doom-card">
+            <h3>Bounded Navigator</h3>
+            <p class="muted" style="margin:0;font-size:13px;">Hinglish/English budget parsing, clean merchant searches, CAPTCHA non-bypass, and source-grounded tables.</p>
+          </div>
+          <div class="doom-card">
+            <h3>Zero-Token Fast Paths</h3>
+            <p class="muted" style="margin:0;font-size:13px;">Routine shopping prep, daily P0–P3 schedules, calendar invites, tasks, and inbox lists execute in ~15ms using 0 LLM tokens.</p>
+          </div>
+        </div>
+
+        <div class="doom-card">
+          <h3>Google API Limited-Use &amp; Security Architecture</h3>
+          <ul style="color:var(--muted);padding-left:18px;margin:0;font-size:13px;line-height:1.75;">
+            <li><strong>Per-User Isolation:</strong> Scrypt password hashing, signed Bearer JWT revocation (<code>/api/v1/auth/logout</code>), and per-user data scoping across SQLite, exports, and encrypted OAuth tokens.</li>
+            <li><strong>Google API User Data Policy:</strong> Strictly adheres to the <a href="https://developers.google.com/terms/api-services-user-data-policy" target="_blank" rel="noopener noreferrer">Google API Services User Data Policy</a>, including Limited Use requirements. Live mailbox content is gated behind zero-retention compliance.</li>
+            <li><strong>Self-Service Deletion:</strong> Disconnect Gmail or permanently delete all data anytime (<code>DELETE /api/v1/account</code>).</li>
           </ul>
         </div>
       </div>
     </section>
   </div>
 
-  <!-- Settings & Auth Modal -->
+  <!-- Settings Modal -->
   <div id="modalSettings" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="Workspace Settings">
     <div class="modal-card">
       <div style="display:flex;align-items:center;justify-content:space-between;">
-        <h3 style="margin:0;font-size:15px;">Workspace Configuration</h3>
+        <h3 style="margin:0;font-size:15px;color:var(--brass-bright);">Sanctum Controls</h3>
         <button id="btnCloseSettings" class="icon-btn" aria-label="Close">✕</button>
       </div>
 
       <div id="localPairBox" class="modal-section">
         <h4>Local Backend Access</h4>
-        <p id="setAuthNote" class="muted" style="margin:0;font-size:12px;">Enter the token from <code>backend/data/.milo_token</code> (or open via Extension ↗ button).</p>
+        <p id="setAuthNote" class="muted" style="margin:0;font-size:12px;">Enter <code>backend/data/.milo_token</code> or click ↗ inside Extension.</p>
         <div style="display:flex;gap:8px;">
-          <input id="inpLocalToken" type="password" class="sov-input" placeholder="X-MILO-Token" />
-          <button id="btnPairLocal" class="btn-sov-primary">Unlock</button>
+          <input id="inpLocalToken" type="password" class="doom-input" placeholder="X-MILO-Token" />
+          <button id="btnPairLocal" class="btn-doom-primary">Unlock</button>
         </div>
       </div>
 
       <div id="prodAuthBox" class="modal-section hidden">
         <h4>Account Session</h4>
-        <input id="inpLoginEmail" type="email" class="sov-input" placeholder="Email" />
-        <input id="inpLoginPass" type="password" class="sov-input" placeholder="Password" />
+        <input id="inpLoginEmail" type="email" class="doom-input" placeholder="Email" />
+        <input id="inpLoginPass" type="password" class="doom-input" placeholder="Password" />
         <div style="display:flex;gap:8px;">
-          <button id="btnSignIn" class="btn-sov-primary">Sign In</button>
-          <button id="btnRegister" class="btn-sov-ghost">Register</button>
+          <button id="btnSignIn" class="btn-doom-primary">Sign In</button>
+          <button id="btnRegister" class="btn-doom-ghost">Register</button>
         </div>
       </div>
 
       <div class="modal-section">
-        <h4>Model &amp; Provider</h4>
-        <select id="selModel" class="sov-select" style="width:100%;padding:7px 9px;">
+        <h4>Active Model</h4>
+        <select id="selModel" class="doom-select" style="width:100%;padding:7px 9px;">
           <option value="openai/gpt-oss-120b">openai/gpt-oss-120b (Primary)</option>
           <option value="qwen/qwen3.8-27b">qwen/qwen3.8-27b (Fast)</option>
           <option value="openai/gpt-oss-20b">openai/gpt-oss-20b (Compact)</option>
@@ -371,8 +413,8 @@ def render_landing_page(public_base_url: str) -> str:
         <h4>MILO Mail (Gmail OAuth 2.0)</h4>
         <p id="setGmailNote" class="muted" style="margin:0;font-size:12px;">Checking status...</p>
         <div style="display:flex;gap:8px;">
-          <button id="btnGmailConnect" class="btn-sov-primary">Connect Gmail</button>
-          <button id="btnGmailDisconnect" class="btn-sov-ghost hidden">Disconnect</button>
+          <button id="btnGmailConnect" class="btn-doom-primary">Connect Gmail</button>
+          <button id="btnGmailDisconnect" class="btn-doom-ghost hidden">Disconnect</button>
         </div>
         <label style="display:flex;align-items:center;gap:8px;font-size:12px;color:var(--text-muted);margin-top:4px;">
           <input type="checkbox" id="chkMailConsent" />

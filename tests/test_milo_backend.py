@@ -1465,8 +1465,9 @@ def test_web_workspace_assets_context_sync_and_url_guard(client, auth_headers):
 
     home = client.get("/")
     assert home.status_code == 200 and 'id="viewWorkspace"' in home.text and 'id="viewSpec"' in home.text
+    assert 'id="tabPermissions"' in home.text and 'id="acquiredCount"' in home.text and 'id="doomLoader"' in home.text
 
-    # Extension <-> Web tab context sync round-trip
+    # Extension <-> Web tab context sync round-trip + audit log
     sync_resp = client.post(
         "/api/v1/context/latest",
         headers=auth_headers,
@@ -1477,11 +1478,18 @@ def test_web_workspace_assets_context_sync_and_url_guard(client, auth_headers):
     get_resp = client.get("/api/v1/context/latest", headers=auth_headers)
     assert get_resp.status_code == 200 and get_resp.json()["context"]["title"] == "Staff Engineer"
 
+    audit_resp = client.get("/api/v1/audit/permissions", headers=auth_headers)
+    assert audit_resp.status_code == 200
+    aud = audit_resp.json()
+    assert aud["acquired_points"] >= 1000
+    assert any(s["url"] == "https://example.com/job" for s in aud["fetched_sites"])
+
     del_resp = client.delete("/api/v1/context/latest", headers=auth_headers)
     assert del_resp.status_code == 200 and client.get("/api/v1/context/latest", headers=auth_headers).json()["context"] is None
 
     # Unauthenticated access blocked + SSRF guard on private/non-https hosts
     assert client.get("/api/v1/context/latest").status_code == 401
+    assert client.get("/api/v1/audit/permissions").status_code == 401
     assert client.post("/api/v1/navigator/fetch-page", headers=auth_headers, json={"url": "http://127.0.0.1:8788/ready"}).status_code == 400
     assert client.post("/api/v1/navigator/fetch-page", headers=auth_headers, json={"url": "https://localhost/secret"}).status_code == 403
 

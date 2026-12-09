@@ -1,4 +1,4 @@
-// MILO Sovereign Web Workspace — Connected to FastAPI & Edge/Chrome Extension Sync
+// MILO // Latverian Sanctum Web Workspace — Connected to FastAPI & Extension Tab Sync
 
 const API_BASE = window.location.origin.replace(/\/+$/, "");
 
@@ -14,7 +14,8 @@ const state = {
   attachedDoc: null,
   streaming: false,
   abortCtrl: null,
-  pendingActionIds: []
+  pendingActionIds: [],
+  acquiredScore: Number(localStorage.getItem("milo_acquired_score") || 1000)
 };
 
 // Consume 1-click #pair= fragment handoff from Extension without touching HTTP logs
@@ -31,10 +32,16 @@ const state = {
 })();
 
 const el = {
+  doomLoader: document.getElementById("doomLoader"),
   tabWorkspace: document.getElementById("tabWorkspace"),
+  tabPermissions: document.getElementById("tabPermissions"),
   tabSpec: document.getElementById("tabSpec"),
   viewWorkspace: document.getElementById("viewWorkspace"),
+  viewPermissions: document.getElementById("viewPermissions"),
   viewSpec: document.getElementById("viewSpec"),
+  acquiredPill: document.getElementById("acquiredPill"),
+  acquiredCount: document.getElementById("acquiredCount"),
+  acquiredLeft: document.getElementById("acquiredLeft"),
   btnStatusChip: document.getElementById("btnStatusChip"),
   statusDot: document.getElementById("statusDot"),
   statusLabel: document.getElementById("statusLabel"),
@@ -49,8 +56,6 @@ const el = {
   inpPublicUrl: document.getElementById("inpPublicUrl"),
   btnFetchUrl: document.getElementById("btnFetchUrl"),
   historyList: document.getElementById("historyList"),
-  quotaLabel: document.getElementById("quotaLabel"),
-  quotaBarFill: document.getElementById("quotaBarFill"),
   railGmailLabel: document.getElementById("railGmailLabel"),
   stageBanner: document.getElementById("stageBanner"),
   stageBannerText: document.getElementById("stageBannerText"),
@@ -67,9 +72,15 @@ const el = {
   btnVoice: document.getElementById("btnVoice"),
   btnStop: document.getElementById("btnStop"),
   btnSend: document.getElementById("btnSend"),
+  permActiveSite: document.getElementById("permActiveSite"),
+  permFetchedList: document.getElementById("permFetchedList"),
+  permMailMeta: document.getElementById("permMailMeta"),
+  permEmailsList: document.getElementById("permEmailsList"),
+  permAuditList: document.getElementById("permAuditList"),
+  btnRevokeTabContext: document.getElementById("btnRevokeTabContext"),
+  btnRefreshAudit: document.getElementById("btnRefreshAudit"),
   modalSettings: document.getElementById("modalSettings"),
   btnCloseSettings: document.getElementById("btnCloseSettings"),
-  setAuthNote: document.getElementById("setAuthNote"),
   localPairBox: document.getElementById("localPairBox"),
   inpLocalToken: document.getElementById("inpLocalToken"),
   btnPairLocal: document.getElementById("btnPairLocal"),
@@ -78,7 +89,6 @@ const el = {
   inpLoginPass: document.getElementById("inpLoginPass"),
   btnSignIn: document.getElementById("btnSignIn"),
   btnRegister: document.getElementById("btnRegister"),
-  btnSignOut: document.getElementById("btnSignOut"),
   selModel: document.getElementById("selModel"),
   setGmailNote: document.getElementById("setGmailNote"),
   btnGmailConnect: document.getElementById("btnGmailConnect"),
@@ -87,6 +97,12 @@ const el = {
   chkDemoMode: document.getElementById("chkDemoMode")
 };
 
+// Fade out Doom entrance seal cleanly
+window.addEventListener("DOMContentLoaded", () => {
+  setTimeout(() => el.doomLoader?.classList.add("fade-out"), 450);
+  if (el.acquiredCount) el.acquiredCount.textContent = state.acquiredScore.toLocaleString();
+});
+
 function esc(str) {
   return String(str ?? "")
     .replace(/&/g, "&amp;")
@@ -94,6 +110,29 @@ function esc(str) {
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;")
     .replace(/'/g, "&#39;");
+}
+
+function animateAcquired(targetVal) {
+  const start = state.acquiredScore;
+  const target = Math.max(start, Number(targetVal || start));
+  if (target === start) {
+    if (el.acquiredCount) el.acquiredCount.textContent = target.toLocaleString();
+    return;
+  }
+  state.acquiredScore = target;
+  localStorage.setItem("milo_acquired_score", String(target));
+  el.acquiredPill?.classList.add("bump");
+  setTimeout(() => el.acquiredPill?.classList.remove("bump"), 350);
+
+  const steps = 12;
+  let i = 0;
+  const tick = () => {
+    i += 1;
+    const cur = Math.round(start + ((target - start) * i) / steps);
+    if (el.acquiredCount) el.acquiredCount.textContent = cur.toLocaleString();
+    if (i < steps) requestAnimationFrame(tick);
+  };
+  requestAnimationFrame(tick);
 }
 
 function renderMd(raw) {
@@ -136,16 +175,19 @@ function apiFetch(path, opts = {}) {
 }
 
 function switchView(name) {
-  const isWork = name === "workspace";
-  el.tabWorkspace?.classList.toggle("active", isWork);
-  el.tabSpec?.classList.toggle("active", !isWork);
-  el.viewWorkspace?.classList.toggle("hidden", !isWork);
-  el.viewSpec?.classList.toggle("hidden", isWork);
+  el.tabWorkspace?.classList.toggle("active", name === "workspace");
+  el.tabPermissions?.classList.toggle("active", name === "permissions");
+  el.tabSpec?.classList.toggle("active", name === "spec");
+  el.viewWorkspace?.classList.toggle("hidden", name !== "workspace");
+  el.viewPermissions?.classList.toggle("hidden", name !== "permissions");
+  el.viewSpec?.classList.toggle("hidden", name !== "spec");
+  if (name === "permissions") loadPermissionsView();
 }
 
 el.tabWorkspace?.addEventListener("click", () => switchView("workspace"));
+el.tabPermissions?.addEventListener("click", () => switchView("permissions"));
 el.tabSpec?.addEventListener("click", () => switchView("spec"));
-el.btnToggleRail?.addEventListener("click", () => el.rail?.classList.toggle("open"));
+el.btnToggleRail?.addEventListener("click", () => el.rail?.classList.toggle("collapsed"));
 
 async function bootstrap() {
   try {
@@ -162,8 +204,8 @@ async function bootstrap() {
       el.statusLabel.textContent = state.authMode === "bearer_user_session" ? "Sign In" : "Locked";
       el.stageBannerText.textContent =
         state.authMode === "bearer_user_session"
-          ? "Sign in with your MILO account to access conversations, Gmail workflows, and tab sync."
-          : "Unlock local workspace with the token from backend/data/.milo_token, or click Open Web Workspace inside the MILO extension.";
+          ? "Sign in with your MILO account to unlock Sanctum controls."
+          : "Unlock local Sanctum with backend/data/.milo_token or Extension ↗ handoff.";
       el.stageBanner?.classList.remove("hidden");
       return;
     }
@@ -173,24 +215,24 @@ async function bootstrap() {
     state.online = true;
     el.stageBanner?.classList.add("hidden");
     el.statusDot.className = "dot ok";
-    el.statusLabel.textContent = "Connected";
+    el.statusLabel.textContent = "Online";
 
     if (cfg.preferences?.active_model && el.selModel) el.selModel.value = cfg.preferences.active_model;
     if (cfg.preferences?.preferred_language && el.langSelect) el.langSelect.value = cfg.preferences.preferred_language;
 
     const gmail = cfg.gmail || {};
     if (gmail.connected) {
-      el.railGmailLabel.textContent = `Mail: ${gmail.email}`;
+      el.railGmailLabel.textContent = `⛨ ${gmail.email}`;
       el.setGmailNote.textContent = `Connected: ${gmail.email}`;
       el.btnGmailConnect?.classList.add("hidden");
       el.btnGmailDisconnect?.classList.remove("hidden");
     } else if (gmail.demo_mode) {
-      el.railGmailLabel.textContent = "Mail: Demo Inbox";
+      el.railGmailLabel.textContent = "⛨ Demo Inbox";
       el.setGmailNote.textContent = "Demo Inbox active (synthetic threads).";
       el.btnGmailConnect?.classList.remove("hidden");
       el.btnGmailDisconnect?.classList.add("hidden");
     } else {
-      el.railGmailLabel.textContent = "Mail: Disconnected";
+      el.railGmailLabel.textContent = "⛨ Mail Disconnected";
       el.setGmailNote.textContent = gmail.oauth_configured
         ? "Ready to connect via Google OAuth 2.0."
         : "Google OAuth client secrets not configured.";
@@ -203,18 +245,101 @@ async function bootstrap() {
     const q = cfg.quota || {};
     const used = Number(q.user_day_requests || 0);
     const lim = Number(q.daily_request_limit || 800);
-    const tokUsed = Number(q.user_day_tokens || 0);
-    const tokLim = Number(q.daily_token_limit || 160000);
-    if (el.quotaLabel) el.quotaLabel.textContent = `Daily usage: ${used}/${lim} req · ${tokUsed.toLocaleString()} tok`;
-    if (el.quotaBarFill) el.quotaBarFill.style.width = `${Math.min(100, Math.round((tokUsed / Math.max(1, tokLim)) * 100))}%`;
+    const left = Math.max(0, lim - used);
+    if (el.acquiredLeft) el.acquiredLeft.textContent = `${left} left`;
 
-    await Promise.all([refreshHistory(), refreshSyncedContext()]);
+    await Promise.all([refreshHistory(), refreshSyncedContext(), syncAcquiredFromAudit()]);
   } catch {
     state.online = false;
     el.statusDot.className = "dot err";
     el.statusLabel.textContent = "Offline";
   }
 }
+
+async function syncAcquiredFromAudit() {
+  if (!state.online) return;
+  try {
+    const resp = await apiFetch("/api/v1/audit/permissions");
+    if (!resp.ok) return;
+    const data = await resp.json();
+    if (typeof data.acquired_points === "number") {
+      animateAcquired(Math.max(state.acquiredScore, data.acquired_points));
+    }
+  } catch { /* silent */ }
+}
+
+async function loadPermissionsView() {
+  if (!state.online) {
+    el.permActiveSite.textContent = "Unlock workspace to view granted permissions & logs.";
+    return;
+  }
+  el.permActiveSite.textContent = "Loading active permissions...";
+  try {
+    const resp = await apiFetch("/api/v1/audit/permissions");
+    if (!resp.ok) throw new Error("Could not load permissions ledger");
+    const data = await resp.json();
+
+    if (typeof data.acquired_points === "number") {
+      animateAcquired(Math.max(state.acquiredScore, data.acquired_points));
+    }
+
+    const act = data.active_synced_tab;
+    el.permActiveSite.innerHTML = act && act.url
+      ? `<div><strong>Active Sync:</strong> ${esc(act.title || act.url)}</div><div class="muted" style="font-family:var(--font-mono);font-size:11px;">${esc(act.url)}</div>`
+      : "<span class='muted'>No active tab currently attached. Passive tracking is disabled.</span>";
+
+    const fetched = data.fetched_sites || [];
+    el.permFetchedList.innerHTML = fetched.length
+      ? fetched.map((s) => `<div class="log-item"><div style="display:flex;justify-content:space-between;gap:8px;"><strong>${esc(s.title)}</strong><span style="color:var(--brass);">${esc(s.source)}</span></div><div class="muted" style="font-family:var(--font-mono);font-size:11px;word-break:break-all;">${esc(s.url)}</div></div>`).join("")
+      : "<div class='muted' style='font-size:12px;'>No sites fetched in log yet.</div>";
+
+    const g = data.gmail || {};
+    el.permMailMeta.innerHTML = `
+      <div><strong>Account:</strong> ${esc(g.email || (g.demo_mode ? "Demo Inbox" : "Not connected"))}</div>
+      <div class="muted">Scope: <code>${esc((g.scopes || ["gmail.modify"]).join(", ") || "gmail.modify")}</code> · AI Summarization Consent: <strong>${g.mailbox_ai_consent ? "Enabled" : "Local Read-Only"}</strong></div>
+    `;
+
+    const emails = data.logged_emails || [];
+    el.permEmailsList.innerHTML = "";
+    if (!emails.length) {
+      el.permEmailsList.innerHTML = "<div class='muted' style='font-size:12px;'>No logged mailbox threads available.</div>";
+    } else {
+      emails.forEach((m) => {
+        const item = document.createElement("div");
+        item.className = "log-item";
+        item.innerHTML = `
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+            <strong>${esc(m.subject)}</strong>
+            <button class="btn-doom-ghost btn-inspect-mail" style="padding:2px 8px;font-size:11px;">Inspect ▸</button>
+          </div>
+          <div class="muted" style="font-size:11px;">${esc(m.from)} ${m.unread ? "· Unread" : ""}</div>
+        `;
+        item.querySelector(".btn-inspect-mail").addEventListener("click", () => {
+          switchView("workspace");
+          sendMessage(`Read email ID "${m.id}" (subject: "${m.subject}") and summarize key points, deadlines, and action items.`);
+        });
+        el.permEmailsList.appendChild(item);
+      });
+    }
+
+    const events = data.audit_events || [];
+    el.permAuditList.innerHTML = events.length
+      ? events.map((ev) => `<div class="log-item"><div style="display:flex;justify-content:space-between;"><strong style="color:var(--emerald-bright);">${esc(ev.event)}</strong><span class="muted" style="font-family:var(--font-mono);font-size:11px;">${esc((ev.at || "").slice(0, 19).replace("T", " "))}</span></div><div class="muted" style="font-family:var(--font-mono);font-size:11px;">${esc(JSON.stringify(ev.detail || {}))}</div></div>`).join("")
+      : "<div class='muted' style='font-size:12px;'>No recorded security events yet.</div>";
+  } catch (err) {
+    el.permActiveSite.textContent = err.message;
+  }
+}
+
+el.btnRefreshAudit?.addEventListener("click", loadPermissionsView);
+el.btnRevokeTabContext?.addEventListener("click", async () => {
+  await apiFetch("/api/v1/context/latest", { method: "DELETE" });
+  state.syncedPage = null;
+  state.pageAttached = false;
+  renderSyncCard();
+  renderAttachChips();
+  loadPermissionsView();
+});
 
 async function refreshSyncedContext(attachIfPresent = false) {
   if (!state.online) return;
@@ -231,8 +356,8 @@ async function refreshSyncedContext(attachIfPresent = false) {
 
 function renderSyncCard() {
   if (!state.syncedPage || !state.syncedPage.url) {
-    el.syncTitle.textContent = "No tab synced yet";
-    el.syncUrl.textContent = "Click + Page in Edge/Chrome or fetch a URL below";
+    el.syncTitle.textContent = "No active tab synced";
+    el.syncUrl.textContent = "";
     el.btnTogglePageAttach.disabled = true;
     el.btnTogglePageAttach.textContent = "Attach";
     return;
@@ -247,7 +372,7 @@ function renderAttachChips() {
   const chips = [];
   if (state.pageAttached && state.syncedPage) {
     chips.push({
-      label: `Page: ${(state.syncedPage.title || state.syncedPage.url).slice(0, 32)}`,
+      label: `Tab: ${(state.syncedPage.title || state.syncedPage.url).slice(0, 30)}`,
       onRemove: () => { state.pageAttached = false; renderSyncCard(); renderAttachChips(); }
     });
   }
@@ -300,6 +425,7 @@ el.btnFetchUrl?.addEventListener("click", async () => {
     el.inpPublicUrl.value = "";
     renderSyncCard();
     renderAttachChips();
+    animateAcquired(state.acquiredScore + 15);
   } catch (err) {
     alert(err.message);
   } finally {
@@ -390,13 +516,19 @@ function createAssistantTurn() {
   const box = document.createElement("div");
   box.className = "msg-assistant";
 
-  const liveLine = document.createElement("div");
-  liveLine.className = "live-line hidden";
-  liveLine.innerHTML = `<span class="pulse-dot"></span><span class="live-txt"></span>`;
+  const thinking = document.createElement("div");
+  thinking.className = "doom-thinking hidden";
+  thinking.innerHTML = `
+    <svg class="thinking-seal" viewBox="0 0 24 24" fill="none">
+      <circle cx="12" cy="12" r="10" stroke="rgba(201,166,107,0.45)" stroke-width="1.4" stroke-dasharray="4 3"/>
+      <circle cx="12" cy="12" r="6" stroke="#18b87a" stroke-width="1.6" stroke-dasharray="14 6"/>
+    </svg>
+    <span class="thinking-txt">Channeling...</span>
+  `;
 
   const body = document.createElement("div");
   body.className = "prose-body";
-  body.innerHTML = "<span class='muted'>Thinking...</span>";
+  body.innerHTML = "<span class='muted'>...</span>";
 
   const foot = document.createElement("div");
   foot.className = "msg-foot-actions hidden";
@@ -421,7 +553,7 @@ function createAssistantTurn() {
   const sources = document.createElement("div");
   sources.className = "sources-bar hidden";
 
-  box.appendChild(liveLine);
+  box.appendChild(thinking);
   box.appendChild(body);
   box.appendChild(foot);
   box.appendChild(sources);
@@ -435,16 +567,16 @@ function createAssistantTurn() {
 
   el.chatColumn.appendChild(wrap);
   el.chatScroll.scrollTop = el.chatScroll.scrollHeight;
-  return { wrap, box, liveLine, body, foot, sources, cards };
+  return { wrap, box, thinking, body, foot, sources, cards };
 }
 
-function setLiveLine(liveLine, txt) {
+function setThinking(thinkingEl, txt) {
   if (!txt) {
-    liveLine.classList.add("hidden");
+    thinkingEl.classList.add("hidden");
     return;
   }
-  liveLine.querySelector(".live-txt").textContent = txt;
-  liveLine.classList.remove("hidden");
+  thinkingEl.querySelector(".thinking-txt").textContent = txt;
+  thinkingEl.classList.remove("hidden");
 }
 
 function renderSources(container, list) {
@@ -472,13 +604,13 @@ function renderCard(container, card) {
         <span class="card-title">${card.draft_saved ? "Saved Gmail Draft" : "Review Email Before Sending"}</span>
         <span class="card-tag ${card.is_demo ? "brass" : ""}">${card.is_demo ? "DEMO" : "LIVE GMAIL"}</span>
       </div>
-      <input class="sov-input fld-to" placeholder="To" value="${esc(card.to)}" />
-      <input class="sov-input fld-sub" placeholder="Subject" value="${esc(card.subject)}" />
-      <textarea class="sov-input fld-body" rows="5">${esc(card.body)}</textarea>
+      <input class="doom-input fld-to" placeholder="To" value="${esc(card.to)}" />
+      <input class="doom-input fld-sub" placeholder="Subject" value="${esc(card.subject)}" />
+      <textarea class="doom-input fld-body" rows="5">${esc(card.body)}</textarea>
       <div style="display:flex;gap:8px;flex-wrap:wrap;">
-        <button class="btn-sov-primary btn-send-mail">Confirm &amp; Send</button>
-        <button class="btn-sov-ghost btn-draft-mail">Save Draft</button>
-        <button class="btn-sov-ghost btn-cancel-mail">Cancel</button>
+        <button class="btn-doom-primary btn-send-mail">Confirm &amp; Send</button>
+        <button class="btn-doom-ghost btn-draft-mail">Save Draft</button>
+        <button class="btn-doom-ghost btn-cancel-mail">Cancel</button>
       </div>
       <div class="muted card-msg hidden" style="font-size:12px;"></div>
     `;
@@ -503,9 +635,10 @@ function renderCard(container, card) {
       }
       msgEl.style.color = "var(--emerald-bright)";
       msgEl.textContent = draftOnly
-        ? `Draft saved (ID: ${res.draft_id}).`
-        : `Sent cleanly (ID: ${res.message_id} · Hash: ${(res.payload_hash || "").slice(0, 12)}).`;
+        ? `Draft saved (${res.draft_id}).`
+        : `Dispatched (${res.message_id} · ${(res.payload_hash || "").slice(0, 10)}).`;
       div.querySelector(".btn-send-mail").disabled = !draftOnly;
+      animateAcquired(state.acquiredScore + 35);
     };
     div.querySelector(".btn-send-mail").addEventListener("click", () => runConfirm(false));
     div.querySelector(".btn-draft-mail").addEventListener("click", () => runConfirm(true));
@@ -524,8 +657,8 @@ function renderCard(container, card) {
         <div class="muted" style="font-size:11.5px;">${esc(m.from || "")}</div>
         <div style="font-size:12px;color:var(--text-muted);">${esc(m.snippet || "")}</div>
         <div style="display:flex;gap:6px;margin-top:4px;">
-          <button class="btn-sov-ghost btn-sum" style="padding:4px 9px;font-size:11.5px;">Summarize &amp; Deadlines</button>
-          <button class="btn-sov-ghost btn-rep" style="padding:4px 9px;font-size:11.5px;">Draft Reply</button>
+          <button class="btn-doom-ghost btn-sum" style="padding:3px 9px;font-size:11.5px;">Summarize &amp; Deadlines</button>
+          <button class="btn-doom-ghost btn-rep" style="padding:3px 9px;font-size:11.5px;">Draft Reply</button>
         </div>
       `;
       row.querySelector(".btn-sum").addEventListener("click", () =>
@@ -539,22 +672,21 @@ function renderCard(container, card) {
   } else if (card.type === "navigator_open") {
     div.innerHTML = `
       <div class="card-head">
-        <span class="card-title">${esc(card.site_name)} Search Ready</span>
-        <span class="card-tag">${card.max_budget ? `${esc(card.currency || "INR")} ${card.max_budget}` : "SEARCH"}</span>
+        <span class="card-title">${esc(card.site_name)} Search</span>
+        <span class="card-tag brass">${card.max_budget ? `${esc(card.currency || "INR")} ${card.max_budget}` : "SEARCH"}</span>
       </div>
       <div class="muted" style="font-size:12.5px;">Query: <code>${esc(card.query)}</code></div>
       <div style="display:flex;gap:8px;flex-wrap:wrap;">
-        <a class="btn-sov-primary" href="${esc(card.url)}" target="_blank" rel="noopener noreferrer">Open ${esc(card.site_name)} ↗</a>
-        <button class="btn-sov-ghost btn-sync-compare">Sync &amp; Compare Tab</button>
+        <a class="btn-doom-primary" href="${esc(card.url)}" target="_blank" rel="noopener noreferrer">Open ${esc(card.site_name)} ↗</a>
+        <button class="btn-doom-ghost btn-sync-compare">Sync &amp; Compare Tab</button>
       </div>
-      <div class="muted" style="font-size:11.5px;">Browse the opened tab, then click <strong>+ Page</strong> in the MILO extension or <strong>Sync &amp; Compare Tab</strong> here to extract listings.</div>
     `;
     div.querySelector(".btn-sync-compare").addEventListener("click", async () => {
       await refreshSyncedContext(true);
       if (state.syncedPage && state.syncedPage.extractedItems?.length > 0) {
         sendMessage(`Compare the synced ${card.site_name} items${card.max_budget ? ` under ${card.currency || "INR"} ${card.max_budget}` : ""} and pick the best value.`);
       } else {
-        alert("No extracted listings synced yet. Click + Page on the opened shopping tab inside the MILO extension, then click Sync & Compare Tab.");
+        alert("No extracted listings synced yet. Click + Page inside MILO extension on the opened tab, then retry.");
       }
     });
   } else if (card.type === "comparison_table") {
@@ -567,31 +699,27 @@ function renderCard(container, card) {
     `).join("");
     div.innerHTML = `
       <div class="card-head">
-        <span class="card-title">Grounded Product Comparison</span>
+        <span class="card-title">Grounded Comparison</span>
         <span class="card-tag">${card.observed_count || (card.items || []).length} ITEMS</span>
       </div>
-      ${card.recommendation?.title ? `<div style="font-size:12.5px;padding:8px 10px;background:var(--emerald-soft);border:1px solid var(--border-emerald);border-radius:5px;"><strong>Top Pick:</strong> ${esc(card.recommendation.title)} — ${esc(card.recommendation.reason || "")}</div>` : ""}
+      ${card.recommendation?.title ? `<div style="font-size:12.5px;padding:8px 10px;background:var(--emerald-soft);border:1px solid rgba(24,184,122,0.35);border-radius:5px;"><strong>Top Pick:</strong> ${esc(card.recommendation.title)} — ${esc(card.recommendation.reason || "")}</div>` : ""}
       <table class="comp-table"><thead><tr><th>Product</th><th>Price</th><th>Rating</th></tr></thead><tbody>${rows}</tbody></table>
     `;
   } else if (card.type === "daily_plan") {
     const items = (card.scheduled_blocks || []).map((b) => `
-      <div class="email-item">
-        <div style="display:flex;justify-content:space-between;"><strong>${esc(b.priority)} · ${esc(b.title)}</strong><span class="muted">${b.duration_minutes} min</span></div>
-      </div>
+      <div class="email-item"><div style="display:flex;justify-content:space-between;"><strong>${esc(b.priority)} · ${esc(b.title)}</strong><span class="muted">${b.duration_minutes} min</span></div></div>
     `).join("") || "<p class='muted'>No pending tasks scheduled.</p>";
-    div.innerHTML = `<div class="card-head"><span class="card-title">Daily Execution Plan (${esc(card.date)})</span><span class="card-tag">${(card.scheduled_blocks || []).length} BLOCKS</span></div>${items}`;
+    div.innerHTML = `<div class="card-head"><span class="card-title">Daily Plan (${esc(card.date)})</span><span class="card-tag">${(card.scheduled_blocks || []).length} BLOCKS</span></div>${items}`;
   } else if (card.type === "calendar_event") {
     div.innerHTML = `
       <div class="card-head"><span class="card-title">${esc(card.title)}</span><span class="card-tag brass">CALENDAR</span></div>
       <div class="muted" style="font-size:12.5px;">${esc(card.start_iso || "")} (${card.duration_minutes || 30} min)</div>
-      <div style="display:flex;gap:8px;flex-wrap:wrap;">
-        <a class="btn-sov-primary" href="${esc(card.google_calendar_url)}" target="_blank" rel="noopener noreferrer">Open Google Calendar ↗</a>
-      </div>
+      <a class="btn-doom-primary" style="align-self:flex-start;" href="${esc(card.google_calendar_url)}" target="_blank" rel="noopener noreferrer">Open Google Calendar ↗</a>
     `;
   } else if (card.type === "document_ready") {
     div.innerHTML = `
       <div class="card-head"><span class="card-title">${esc(card.title || card.filename)}</span><span class="card-tag">${esc((card.format || "PDF").toUpperCase())}</span></div>
-      <div><button class="btn-sov-primary btn-dl-doc">Download ${esc(card.filename)}</button></div>
+      <button class="btn-doom-primary btn-dl-doc" style="align-self:flex-start;">Download ${esc(card.filename)}</button>
     `;
     div.querySelector(".btn-dl-doc").addEventListener("click", async () => {
       const r = await apiFetch(card.download_url);
@@ -630,6 +758,7 @@ async function sendMessage(overrideText = null) {
   el.btnSend.classList.add("hidden");
   el.btnStop.classList.remove("hidden");
   el.suggestRow.classList.add("hidden");
+  setThinking(turn.thinking, "Channeling...");
 
   let acc = "";
   try {
@@ -670,9 +799,8 @@ async function sendMessage(overrideText = null) {
         let data;
         try { data = JSON.parse(dataRaw); } catch { continue; }
         if (evName === "session") state.conversationId = data.conversation_id;
-        else if (evName === "status" && data.stage !== "fast_path") setLiveLine(turn.liveLine, data.label || "Working...");
-        else if (evName === "tool_start") setLiveLine(turn.liveLine, `Running ${data.name.replace(/_/g, " ")}...`);
-        else if (evName === "tool_result") setLiveLine(turn.liveLine, data.summary || "Processing...");
+        else if (evName === "status" && data.stage !== "fast_path") setThinking(turn.thinking, "Synthesizing...");
+        else if (evName === "tool_start") setThinking(turn.thinking, `Invoking ${data.name.replace(/_/g, " ")}...`);
         else if (evName === "delta") {
           acc += data.text || "";
           turn.body.innerHTML = renderMd(acc);
@@ -692,27 +820,31 @@ async function sendMessage(overrideText = null) {
             el.suggestRow.appendChild(b);
           });
         } else if (evName === "error") {
-          setLiveLine(turn.liveLine, "");
+          setThinking(turn.thinking, "");
           turn.body.innerHTML = `<p style="color:var(--red);">${esc(data.message)}</p>`;
         } else if (evName === "done") {
-          setLiveLine(turn.liveLine, "");
+          setThinking(turn.thinking, "");
           renderSources(turn.sources, data.sources || []);
           const steps = data.mission_control?.steps || [];
           if (steps.length > 0) {
             const det = document.createElement("details");
             det.className = "mc-details";
             const sec = typeof data.elapsed_ms === "number" ? ` · ${(data.elapsed_ms / 1000).toFixed(2)}s` : "";
-            det.innerHTML = `<summary>Activity (${steps.length} step${steps.length > 1 ? "s" : ""}${sec})</summary>` +
+            det.innerHTML = `<summary>Ledger (${steps.length} step${steps.length > 1 ? "s" : ""}${sec})</summary>` +
               steps.map((s) => `<div>${s.ok ? "✓" : "!"} <strong>${esc(s.name)}</strong> — ${esc(s.summary)}</div>`).join("");
             turn.box.appendChild(det);
           }
           if (!acc.trim()) turn.body.innerHTML = "<p class='muted'>Action ready below.</p>";
           else if ("speechSynthesis" in window) turn.foot.classList.remove("hidden");
+
+          // Increment Doom ACQUIRED telemetry counter smoothly + refresh remaining requests
+          animateAcquired(state.acquiredScore + 25 + steps.length * 10);
+          bootstrapQuotaSilent();
         }
       }
     }
   } catch (err) {
-    setLiveLine(turn.liveLine, "");
+    setThinking(turn.thinking, "");
     if (err.name !== "AbortError") {
       turn.body.innerHTML = `<p style="color:var(--red);">${esc(err.message)}</p>`;
     }
@@ -728,6 +860,17 @@ async function sendMessage(overrideText = null) {
   }
 }
 
+async function bootstrapQuotaSilent() {
+  try {
+    const r = await apiFetch("/api/v1/config/status");
+    if (!r.ok) return;
+    const cfg = await r.json();
+    const q = cfg.quota || {};
+    const left = Math.max(0, Number(q.daily_request_limit || 800) - Number(q.user_day_requests || 0));
+    if (el.acquiredLeft) el.acquiredLeft.textContent = `${left} left`;
+  } catch { /* silent */ }
+}
+
 el.btnSend?.addEventListener("click", () => sendMessage());
 el.chatInput?.addEventListener("keydown", (e) => {
   if (e.key === "Enter" && !e.shiftKey) {
@@ -737,7 +880,7 @@ el.chatInput?.addEventListener("keydown", (e) => {
 });
 el.chatInput?.addEventListener("input", () => {
   el.chatInput.style.height = "auto";
-  el.chatInput.style.height = Math.min(160, el.chatInput.scrollHeight) + "px";
+  el.chatInput.style.height = Math.min(150, el.chatInput.scrollHeight) + "px";
 });
 el.btnStop?.addEventListener("click", async () => {
   state.abortCtrl?.abort();
@@ -746,14 +889,10 @@ el.btnStop?.addEventListener("click", async () => {
   }
 });
 
-// Starter & Quick Rail triggers
+// Starter triggers
 document.querySelectorAll("[data-prompt]").forEach((btn) => {
   btn.addEventListener("click", async () => {
     const p = btn.dataset.prompt;
-    if (btn.dataset.action === "upload") {
-      el.inpFileUpload?.click();
-      return;
-    }
     if (btn.dataset.sync === "true") await refreshSyncedContext(true);
     if (p) sendMessage(p);
   });
