@@ -1460,12 +1460,15 @@ def test_web_workspace_assets_context_sync_and_url_guard(client, auth_headers):
     """Web Workspace assets serve cleanly, tab sync is user-isolated, and fetch-page blocks SSRF."""
     css_resp = client.get("/web-assets/workspace.css")
     js_resp = client.get("/web-assets/workspace.js")
+    fx_resp = client.get("/web-assets/doom_fx.js")
     assert css_resp.status_code == 200 and "--emerald" in css_resp.text
     assert js_resp.status_code == 200 and "consumeHashPair" in js_resp.text
+    assert fx_resp.status_code == 200 and "doomFxPulse" in fx_resp.text
 
     home = client.get("/")
     assert home.status_code == 200 and 'id="viewWorkspace"' in home.text and 'id="viewSpec"' in home.text
-    assert 'id="tabPermissions"' in home.text and 'id="acquiredCount"' in home.text and 'id="doomLoader"' in home.text
+    assert 'id="tabPermissions"' in home.text and 'id="acquiredCount"' in home.text
+    assert 'id="doomFxCanvas"' in home.text and 'class="rail collapsed"' in home.text
 
     # Extension <-> Web tab context sync round-trip + audit log
     sync_resp = client.post(

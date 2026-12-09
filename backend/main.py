@@ -1064,13 +1064,23 @@ def permissions_and_logs(user: AuthenticatedUser = Depends(require_auth)) -> dic
                 "at": r["created_at"],
             })
 
-    convs = db.list_conversations(limit=50, user_id=user.user_id)
-    total_msgs = sum(int(c.get("message_count") or 0) for c in convs)
+    caps = ai_provider.capabilities()
+    q_sum = db.get_quota_summary(caps.provider_name, user_id=user.user_id)
+    today_reqs = int(q_sum.get("user_day_requests") or 0)
+    today_tokens = int(q_sum.get("user_day_tokens") or 0)
+    token_limit = int(q_sum.get("daily_token_limit") or 160000)
     return {
         "gmail": gmail_status,
         "logged_emails": logged_emails,
         "active_synced_tab": active_ctx,
         "fetched_sites": fetched_sites,
         "audit_events": audit_events,
-        "acquired_points": 1000 + len(convs) * 40 + total_msgs * 25 + len(fetched_sites) * 15,
+        "acquired_points": 1000 + today_reqs * 25 + len(fetched_sites) * 15,
+        "quota": {
+            "remaining_tokens": max(0, token_limit - today_tokens),
+            "daily_token_limit": token_limit,
+            "user_day_tokens": today_tokens,
+            "remaining_requests": max(0, int(q_sum.get("daily_request_limit") or 800) - today_reqs),
+            "daily_request_limit": int(q_sum.get("daily_request_limit") or 800),
+        },
     }

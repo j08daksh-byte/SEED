@@ -32,7 +32,7 @@ const state = {
 })();
 
 const el = {
-  doomLoader: document.getElementById("doomLoader"),
+  doomShell: document.getElementById("doomShell"),
   tabWorkspace: document.getElementById("tabWorkspace"),
   tabPermissions: document.getElementById("tabPermissions"),
   tabSpec: document.getElementById("tabSpec"),
@@ -97,11 +97,13 @@ const el = {
   chkDemoMode: document.getElementById("chkDemoMode")
 };
 
-// Fade out Doom entrance seal cleanly
 window.addEventListener("DOMContentLoaded", () => {
-  setTimeout(() => el.doomLoader?.classList.add("fade-out"), 450);
   if (el.acquiredCount) el.acquiredCount.textContent = state.acquiredScore.toLocaleString();
 });
+
+function setCasting(active) {
+  el.doomShell?.classList.toggle("casting", Boolean(active));
+}
 
 function esc(str) {
   return String(str ?? "")
@@ -242,11 +244,7 @@ async function bootstrap() {
     if (el.chkMailConsent) el.chkMailConsent.checked = Boolean(gmail.mailbox_ai_consent);
     if (el.chkDemoMode) el.chkDemoMode.checked = Boolean(cfg.preferences?.demo_mode);
 
-    const q = cfg.quota || {};
-    const used = Number(q.user_day_requests || 0);
-    const lim = Number(q.daily_request_limit || 800);
-    const left = Math.max(0, lim - used);
-    if (el.acquiredLeft) el.acquiredLeft.textContent = `${left} left`;
+    updateQuotaBadge(cfg.quota || {});
 
     await Promise.all([refreshHistory(), refreshSyncedContext(), syncAcquiredFromAudit()]);
   } catch {
@@ -256,16 +254,18 @@ async function bootstrap() {
   }
 }
 
-async function syncAcquiredFromAudit() {
-  if (!state.online) return;
-  try {
-    const resp = await apiFetch("/api/v1/audit/permissions");
-    if (!resp.ok) return;
-    const data = await resp.json();
-    if (typeof data.acquired_points === "number") {
-      animateAcquired(Math.max(state.acquiredScore, data.acquired_points));
-    }
-  } catch { /* silent */ }
+function updateQuotaBadge(q) {
+  const reqLim = Number(q?.user_max_rpd || q?.daily_request_limit || 800);
+  const reqUsed = Number(q?.user_day_requests || 0);
+  const tokLim = Number(q?.user_max_tpd || q?.daily_token_limit || 160000);
+  const tokUsed = Number(q?.user_day_tokens || 0);
+  const remTok = Math.max(0, tokLim - tokUsed);
+  const remReq = Math.max(0, reqLim - reqUsed);
+  const fmtTok = remTok >= 1000 ? `${Math.round(remTok / 1000)}K left` : `${remTok} left`;
+  if (el.acquiredLeft) el.acquiredLeft.textContent = fmtTok;
+  if (el.acquiredPill) {
+    el.acquiredPill.title = `${remTok.toLocaleString()} / ${tokLim.toLocaleString()} daily tokens left · ${remReq} / ${reqLim} requests remaining`;
+  }
 }
 
 async function loadPermissionsView() {
@@ -759,6 +759,7 @@ async function sendMessage(overrideText = null) {
   el.btnStop.classList.remove("hidden");
   el.suggestRow.classList.add("hidden");
   setThinking(turn.thinking, "Channeling...");
+  setCasting(true);
 
   let acc = "";
   try {
@@ -849,6 +850,7 @@ async function sendMessage(overrideText = null) {
       turn.body.innerHTML = `<p style="color:var(--red);">${esc(err.message)}</p>`;
     }
   } finally {
+    setCasting(false);
     state.streaming = false;
     state.abortCtrl = null;
     state.attachedDoc = null;
@@ -860,16 +862,37 @@ async function sendMessage(overrideText = null) {
   }
 }
 
+async function syncAcquiredFromAudit() {
+  if (!state.online) return;
+  try {
+    const resp = await apiFetch("/api/v1/audit/permissions");
+    if (!resp.ok) return;
+    const data = await resp.json();
+    if (typeof data.acquired_points === "number") {
+      state.acquiredScore = data.acquired_points;
+      localStorage.setItem("milo_acquired_score", String(data.acquired_points));
+      if (el.acquiredCount) el.acquiredCount.textContent = data.acquired_points.toLocaleString();
+    }
+    if (data.quota) updateQuotaBadge({
+      daily_token_limit: data.quota.daily_token_limit,
+      user_day_tokens: data.quota.daily_token_limit - data.quota.remaining_tokens,
+      daily_request_limit: data.quota.daily_request_limit,
+      user_day_requests: data.quota.daily_request_limit - data.quota.remaining_requests
+    });
+  } catch { /* silent */ }
+}
+
 async function bootstrapQuotaSilent() {
   try {
     const r = await apiFetch("/api/v1/config/status");
     if (!r.ok) return;
     const cfg = await r.json();
-    const q = cfg.quota || {};
-    const left = Math.max(0, Number(q.daily_request_limit || 800) - Number(q.user_day_requests || 0));
-    if (el.acquiredLeft) el.acquiredLeft.textContent = `${left} left`;
+    updateQuotaBadge(cfg.quota || {});
   } catch { /* silent */ }
 }
+
+el.chatInput?.addEventListener("focus", () => setCasting(true));
+el.chatInput?.addEventListener("blur", () => { if (!state.streaming) setCasting(false); });
 
 el.btnSend?.addEventListener("click", () => sendMessage());
 el.chatInput?.addEventListener("keydown", (e) => {

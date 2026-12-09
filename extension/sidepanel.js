@@ -22,8 +22,10 @@ const state = {
 
 // DOM References
 const el = {
+  miloAppRoot: document.getElementById("miloAppRoot"),
   statusBackend: document.getElementById("statusBackend"),
   statusMail: document.getElementById("statusMail"),
+  statusWill: document.getElementById("statusWill"),
   btnCapturePage: document.getElementById("btnCapturePage"),
   btnScreenshot: document.getElementById("btnScreenshot"),
   bannerAlert: document.getElementById("bannerAlert"),
@@ -312,10 +314,21 @@ async function refreshBackendStatus() {
       ? `${ai.status_note} | Vision: ${ai.supports_vision ? ai.vision_model : "Text-only"}`
       : "GROQ_API_KEY missing. Enter it below to activate AI responses.";
     const quota = cfg.quota;
-    if (el.setQuotaNote && quota) {
-      el.setQuotaNote.textContent =
-        `Quota: ${quota.user_day_tokens.toLocaleString()} / ${quota.user_max_tpd.toLocaleString()} est. tokens ` +
-        `(${quota.user_day_requests}/${quota.user_max_rpd} reqs) · Resets ${quota.next_daily_reset_utc} (in ${quota.daily_reset_in})`;
+    if (quota) {
+      const tokMax = Number(quota.user_max_tpd || 160000);
+      const tokRem = Math.max(0, tokMax - Number(quota.user_day_tokens || 0));
+      const reqUsed = Number(quota.user_day_requests || 0);
+      const willPts = 1000 + reqUsed * 25;
+      const fmtTok = tokRem >= 1000 ? `${Math.round(tokRem / 1000)}K` : `${tokRem}`;
+      if (el.statusWill) {
+        el.statusWill.textContent = `⟡ ${willPts.toLocaleString()} · ${fmtTok}`;
+        el.statusWill.title = `${tokRem.toLocaleString()} / ${tokMax.toLocaleString()} daily tokens left`;
+      }
+      if (el.setQuotaNote) {
+        el.setQuotaNote.textContent =
+          `Quota: ${quota.user_day_tokens.toLocaleString()} / ${quota.user_max_tpd.toLocaleString()} est. tokens ` +
+          `(${quota.user_day_requests}/${quota.user_max_rpd} reqs) · Resets ${quota.next_daily_reset_utc} (in ${quota.daily_reset_in})`;
+      }
     }
     if (ai.default_model) {
       el.selModel.value = ai.default_model;
@@ -1108,6 +1121,7 @@ async function sendMessage(overrideText = null, overridePageContext = undefined)
   appendUserMessage(text);
   const turn = createAssistantTurnContainer();
   state.streaming = true;
+  el.miloAppRoot?.classList.add("casting");
   state.abortController = new AbortController();
   state.activePendingActionIds = [];
   el.btnSend.disabled = true;
@@ -1246,6 +1260,7 @@ async function sendMessage(overrideText = null, overridePageContext = undefined)
       turn.contentDiv.innerHTML = `<p style="color:var(--red);"><strong>Connection / Request Error:</strong> ${escapeHtml(err.message)}</p>`;
     }
   } finally {
+    el.miloAppRoot?.classList.remove("casting");
     state.streaming = false;
     state.abortController = null;
     state.attachedDocument = null;
@@ -1256,6 +1271,7 @@ async function sendMessage(overrideText = null, overridePageContext = undefined)
     el.btnSend.classList.remove("hidden");
     el.btnStop?.classList.add("hidden");
     scrollToBottom();
+    refreshBackendStatus().catch(() => {});
   }
 }
 
@@ -1366,6 +1382,8 @@ el.btnOpenWeb?.addEventListener("click", () => {
     window.open(url, "_blank", "noopener,noreferrer");
   }
 });
+el.chatInput?.addEventListener("focus", () => el.miloAppRoot?.classList.add("casting"));
+el.chatInput?.addEventListener("blur", () => { if (!state.streaming) el.miloAppRoot?.classList.remove("casting"); });
 el.btnCapturePage?.addEventListener("click", captureActivePage);
 el.btnScreenshot?.addEventListener("click", attachScreenshot);
 document.addEventListener("keydown", (e) => {

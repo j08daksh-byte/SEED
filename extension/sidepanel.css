@@ -60,6 +60,41 @@ html, body {
     linear-gradient(180deg, #060b09 0%, #040706 60%, #070a08 100%);
 }
 
+.sp-fx-canvas {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 1;
+}
+
+.sp-sanctum-bg {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 0;
+  display: grid;
+  place-items: center;
+  opacity: 0.3;
+  transition: opacity 0.4s ease, filter 0.4s ease;
+  -webkit-mask-image: radial-gradient(circle at center, rgba(0,0,0,0.92) 22%, rgba(0,0,0,0.4) 58%, transparent 84%);
+  mask-image: radial-gradient(circle at center, rgba(0,0,0,0.92) 22%, rgba(0,0,0,0.4) 58%, transparent 84%);
+}
+.sp-sanctum-bg svg { width: 112%; height: auto; }
+.milo-app.casting .sp-sanctum-bg {
+  opacity: 0.52;
+  filter: drop-shadow(0 0 18px rgba(24, 184, 122, 0.25));
+}
+.milo-app.casting .sp-bg-eye {
+  opacity: 1;
+  filter: drop-shadow(0 0 8px #18b87a);
+}
+.sp-bg-eye { opacity: 0.6; transition: opacity 0.3s ease, filter 0.3s ease; }
+
+.milo-header, .banner-alert, .chat-feed, .suggestion-strip, .composer-wrap, .drawer {
+  position: relative;
+  z-index: 2;
+}
+
 /* Header */
 .milo-header {
   display: flex;
@@ -344,27 +379,33 @@ html, body {
 }
 
 .sp-eclipse {
-  width: 58px;
-  height: 58px;
+  width: 78px;
+  height: 78px;
   position: relative;
   display: grid;
   place-items: center;
   margin-bottom: 12px;
+  filter: drop-shadow(0 0 14px rgba(24, 184, 122, 0.22));
+  transition: transform 0.3s ease, filter 0.3s ease;
 }
-.sp-eclipse svg {
-  position: absolute;
-  inset: 0;
-  animation: spSpin 22s linear infinite;
+.milo-app.casting .sp-eclipse {
+  transform: scale(1.06);
+  filter: drop-shadow(0 0 22px rgba(24, 184, 122, 0.45));
 }
-.sp-eclipse-core {
-  width: 24px;
-  height: 24px;
-  border-radius: 50%;
-  border: 2px solid #18b87a;
-  box-shadow: 0 0 16px rgba(24, 184, 122, 0.45), inset 0 0 8px rgba(201, 166, 107, 0.22);
-  background: radial-gradient(circle, #030605 55%, rgba(24, 184, 122, 0.2));
-}
+.sp-ring-outer { position: absolute; inset: 0; animation: spSpin 32s linear infinite; }
+.sp-ring-mid { position: absolute; inset: 0; animation: spSpinRev 22s linear infinite; }
+.sp-ring-inner { position: absolute; inset: 0; animation: spSpin 16s linear infinite; }
+.milo-app.casting .sp-ring-outer { animation-duration: 9s; }
+.milo-app.casting .sp-ring-mid { animation-duration: 6s; }
 @keyframes spSpin { to { transform: rotate(360deg); } }
+@keyframes spSpinRev { to { transform: rotate(-360deg); } }
+
+.pill-will {
+  color: #e2c288;
+  border-color: rgba(201, 166, 107, 0.38);
+  background: rgba(201, 166, 107, 0.11);
+  font-family: var(--font-mono);
+}
 
 .sp-kicker {
   font-size: 9.5px;

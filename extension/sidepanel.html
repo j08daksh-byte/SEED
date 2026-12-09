@@ -7,18 +7,44 @@
   <link rel="stylesheet" href="sidepanel.css" />
 </head>
 <body>
-  <div class="milo-app">
+  <div id="miloAppRoot" class="milo-app">
+    <div class="sp-sanctum-bg" aria-hidden="true">
+      <svg viewBox="0 0 420 640" fill="none" xmlns="http://www.w3.org/2000/svg">
+        <defs>
+          <radialGradient id="spGlow" cx="50%" cy="42%" r="52%">
+            <stop offset="0%" stop-color="#18b87a" stop-opacity="0.3"/>
+            <stop offset="100%" stop-color="#040706" stop-opacity="0"/>
+          </radialGradient>
+        </defs>
+        <ellipse cx="210" cy="270" rx="190" ry="220" fill="url(#spGlow)"/>
+        <g stroke="#18b87a" stroke-opacity="0.12" stroke-width="1">
+          <path d="M55 40V580M95 20V600M140 15V610M280 15V610M325 20V600M365 40V580"/>
+          <circle cx="210" cy="275" r="145" stroke-dasharray="3 7" stroke="#c9a66b" stroke-opacity="0.18"/>
+          <circle cx="210" cy="275" r="112" stroke-dasharray="12 5" stroke-opacity="0.18"/>
+        </g>
+        <path d="M210 105C154 105 112 162 104 242L94 378C130 412 170 432 210 432C250 432 290 412 326 378L316 242C308 162 266 105 210 105Z" fill="rgba(12,56,38,0.34)" stroke="rgba(24,184,122,0.18)" stroke-width="1"/>
+        <path d="M210 144L162 164L154 220L164 294L190 328L210 336L230 328L256 294L266 220L258 164L210 144Z" fill="rgba(30,41,59,0.48)" stroke="rgba(201,166,107,0.22)" stroke-width="1"/>
+        <path class="sp-bg-eye" d="M172 214L200 222L192 231L170 222Z" fill="#18b87a"/>
+        <path class="sp-bg-eye" d="M248 214L220 222L228 231L250 222Z" fill="#18b87a"/>
+      </svg>
+    </div>
+    <canvas id="doomFxCanvas" class="sp-fx-canvas"></canvas>
+
     <!-- Top Header -->
     <header class="milo-header">
       <div class="brand">
         <div class="brand-orb" aria-hidden="true">
-          <span class="orb-core"></span>
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none">
+            <path d="M4 7L12 3L20 7V15L12 21L4 15V7Z" stroke="#c9a66b" stroke-width="1.6"/>
+            <path d="M7.5 11L10.5 12L12 10.5L13.5 12L16.5 11" stroke="#18b87a" stroke-width="1.8" stroke-linecap="round"/>
+          </svg>
         </div>
         <div class="brand-text">
           <div class="brand-title">MILO</div>
           <div class="status-row">
             <span id="statusBackend" class="pill pill-muted" title="Backend Status">● Connecting</span>
             <span id="statusMail" class="pill pill-muted" title="Gmail / Demo Mode">Mail: —</span>
+            <span id="statusWill" class="pill pill-will" title="Session Willpower &amp; Daily Tokens Remaining">⟡ 1,000 · 160K</span>
           </div>
         </div>
       </div>
@@ -48,11 +74,23 @@
     <main id="chatFeed" class="chat-feed">
       <div id="emptyState" class="empty-state">
         <div class="sp-eclipse" aria-hidden="true">
-          <svg viewBox="0 0 80 80" fill="none">
-            <circle cx="40" cy="40" r="36" stroke="rgba(201,166,107,0.36)" stroke-width="1" stroke-dasharray="4 5"/>
-            <polygon points="40,10 66,56 14,56" stroke="rgba(24,184,122,0.3)" stroke-width="1"/>
+          <svg class="sp-ring-outer" viewBox="0 0 120 120" fill="none">
+            <circle cx="60" cy="60" r="56" stroke="rgba(201,166,107,0.42)" stroke-width="1" stroke-dasharray="3 3"/>
+            <circle cx="60" cy="60" r="50" stroke="#18b87a" stroke-width="1.3" stroke-dasharray="20 8 6 8"/>
           </svg>
-          <div class="sp-eclipse-core"></div>
+          <svg class="sp-ring-mid" viewBox="0 0 120 120" fill="none">
+            <rect x="30" y="30" width="60" height="60" stroke="rgba(24,184,122,0.65)" stroke-width="1"/>
+            <rect x="30" y="30" width="60" height="60" transform="rotate(45 60 60)" stroke="rgba(201,166,107,0.62)" stroke-width="1"/>
+          </svg>
+          <svg class="sp-ring-inner" viewBox="0 0 120 120" fill="none">
+            <polygon points="60,24 91,78 29,78" stroke="#18b87a" stroke-width="1.15" stroke-opacity="0.72"/>
+            <polygon points="60,96 91,42 29,42" stroke="#c9a66b" stroke-width="1.15" stroke-opacity="0.65"/>
+          </svg>
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" style="position:relative;">
+            <path d="M12 2L4.5 5.5L3.5 13L7 19.5L12 22L17 19.5L20.5 13L19.5 5.5L12 2Z" fill="#08100d" stroke="#c9a66b" stroke-width="1.5"/>
+            <path d="M7 10L10.5 11.2L10 12.2L6.8 11Z" fill="#18b87a"/>
+            <path d="M17 10L13.5 11.2L14 12.2L17.2 11Z" fill="#18b87a"/>
+          </svg>
         </div>
         <div class="sp-kicker">SANCTUM // MILO</div>
         <h1>What shall we execute?</h1>
@@ -231,6 +269,7 @@
 
   <script src="config.js"></script>
   <script src="vendor/purify.min.js"></script>
+  <script src="doom_fx.js"></script>
   <script src="sidepanel.js"></script>
 </body>
 </html>

@@ -40,57 +40,70 @@ a { color: var(--emerald-bright); text-decoration: none; }
 a:hover { text-decoration: underline; }
 .hidden { display: none !important; }
 
-/* Doctor Doom Atmospheric Backdrop (Cathedral Emerald + Brushed Titanium + Brass Horizon) */
+/* Doctor Doom Atmospheric Backdrop & Interactive Mask Reactivity */
 .doom-shell {
   position: relative;
   display: flex;
   flex-direction: column;
   height: 100vh;
   overflow: hidden;
+  animation: shellReveal 0.28s cubic-bezier(0.16, 1, 0.3, 1);
   background:
-    radial-gradient(ellipse 75% 46% at 54% -8%, rgba(16, 128, 84, 0.24), rgba(7, 36, 23, 0.14) 55%, transparent 80%),
-    radial-gradient(ellipse 65% 34% at 50% 108%, rgba(201, 166, 107, 0.12), transparent 68%),
-    radial-gradient(circle at 18% 42%, rgba(16, 185, 129, 0.06), transparent 45%),
+    radial-gradient(ellipse 75% 48% at 50% -6%, rgba(16, 128, 84, 0.26), rgba(7, 36, 23, 0.16) 55%, transparent 82%),
+    radial-gradient(ellipse 68% 36% at 50% 108%, rgba(201, 166, 107, 0.14), transparent 70%),
     repeating-linear-gradient(90deg, rgba(255, 255, 255, 0.011) 0 1px, transparent 1px 4px),
     linear-gradient(180deg, #060b09 0%, #040706 58%, #070a08 100%);
 }
 
-/* Loading Seal Overlay */
-.doom-loader {
+@keyframes shellReveal {
+  from { opacity: 0; transform: scale(0.992); }
+  to { opacity: 1; transform: scale(1); }
+}
+
+.doom-fx-canvas {
   position: fixed;
   inset: 0;
-  z-index: 90;
-  background:
-    radial-gradient(circle at center, rgba(16, 128, 84, 0.2), #030605 62%);
-  display: grid;
-  place-items: center;
-  transition: opacity 0.45s ease, visibility 0.45s ease;
-}
-.doom-loader.fade-out {
-  opacity: 0;
-  visibility: hidden;
   pointer-events: none;
+  z-index: 1;
 }
-.loader-ring {
-  width: 76px;
-  height: 76px;
-  position: relative;
+
+.doom-sanctum-bg {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 0;
   display: grid;
   place-items: center;
+  opacity: 0.34;
+  transition: opacity 0.45s ease, filter 0.45s ease;
+  -webkit-mask-image: radial-gradient(circle at center, rgba(0,0,0,0.95) 20%, rgba(0,0,0,0.45) 55%, transparent 82%);
+  mask-image: radial-gradient(circle at center, rgba(0,0,0,0.95) 20%, rgba(0,0,0,0.45) 55%, transparent 82%);
 }
-.loader-svg {
-  width: 76px;
-  height: 76px;
-  animation: spinSlow 4s linear infinite;
+
+.doom-sanctum-bg svg {
+  width: min(92vw, 960px);
+  height: auto;
+  transition: transform 0.6s ease;
 }
-.loader-core {
-  position: absolute;
-  width: 14px;
-  height: 14px;
-  border-radius: 2px;
-  transform: rotate(45deg);
-  background: linear-gradient(135deg, var(--emerald-bright), var(--brass));
-  box-shadow: 0 0 18px var(--emerald-glow);
+
+.doom-shell.casting .doom-sanctum-bg {
+  opacity: 0.54;
+  filter: drop-shadow(0 0 28px rgba(24, 184, 122, 0.22));
+}
+
+.doom-shell.casting .doom-sanctum-bg .bg-eye {
+  opacity: 1;
+  filter: drop-shadow(0 0 10px #18b87a);
+}
+
+.bg-eye {
+  opacity: 0.65;
+  transition: opacity 0.35s ease, filter 0.35s ease;
+}
+
+.doom-topbar, .workspace-view, .panel-view {
+  position: relative;
+  z-index: 2;
 }
 
 @keyframes spinSlow { to { transform: rotate(360deg); } }
@@ -444,42 +457,56 @@ a:hover { text-decoration: underline; }
   gap: 18px;
 }
 
-/* ChatGPT-Minimal Doom Eclipse Hero */
+/* ChatGPT-Minimal Doom Hero */
 .empty-hero {
   display: flex;
   flex-direction: column;
   align-items: center;
   text-align: center;
-  margin: 28px auto 14px;
+  margin: 20px auto 12px;
   max-width: 620px;
   width: 100%;
 }
 
+/* Sorcerer-Supreme Runic Mandala Hero Emblem */
 .eclipse-emblem {
-  width: 82px;
-  height: 82px;
+  width: 112px;
+  height: 112px;
   position: relative;
   display: grid;
   place-items: center;
   margin-bottom: 18px;
+  filter: drop-shadow(0 0 18px rgba(24, 184, 122, 0.22));
+  transition: transform 0.35s ease, filter 0.35s ease;
+}
+.doom-shell.casting .eclipse-emblem {
+  transform: scale(1.06);
+  filter: drop-shadow(0 0 28px rgba(24, 184, 122, 0.48));
 }
 .eclipse-outer {
   position: absolute;
   inset: 0;
-  animation: spinSlow 24s linear infinite;
+  animation: spinSlow 36s linear infinite;
+}
+.eclipse-mid {
+  position: absolute;
+  inset: 0;
+  animation: spinRev 24s linear infinite;
 }
 .eclipse-inner {
   position: absolute;
-  inset: 10px;
-  animation: spinRev 16s linear infinite;
+  inset: 0;
+  animation: spinSlow 18s linear infinite;
 }
-.eclipse-ring {
+.doom-shell.casting .eclipse-outer { animation-duration: 9s; }
+.doom-shell.casting .eclipse-mid { animation-duration: 6s; }
+.doom-shell.casting .eclipse-inner { animation-duration: 5s; }
+.mandala-crest {
+  position: relative;
   width: 34px;
   height: 34px;
-  border-radius: 50%;
-  border: 2px solid var(--emerald-bright);
-  box-shadow: 0 0 22px rgba(24, 184, 122, 0.5), inset 0 0 12px rgba(201, 166, 107, 0.25);
-  background: radial-gradient(circle, #030605 58%, rgba(24, 184, 122, 0.2));
+  display: grid;
+  place-items: center;
 }
 
 .hero-kicker {

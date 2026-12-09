@@ -137,19 +137,54 @@ def render_landing_page(public_base_url: str) -> str:
   <link rel="stylesheet" href="/web-assets/workspace.css" />
 </head>
 <body>
-  <div id="doomLoader" class="doom-loader" aria-hidden="true">
-    <div class="loader-ring">
-      <svg class="loader-svg" viewBox="0 0 80 80" fill="none">
-        <circle cx="40" cy="40" r="36" stroke="rgba(201,166,107,0.45)" stroke-width="1" stroke-dasharray="6 4" />
-        <circle cx="40" cy="40" r="28" stroke="#18b87a" stroke-width="1.5" stroke-dasharray="48 16" />
-        <polygon points="40,6 44,14 36,14" fill="#c9a66b" />
-        <polygon points="40,74 44,66 36,66" fill="#c9a66b" />
+  <div id="doomShell" class="doom-shell">
+    <!-- Atmospheric Doctor Doom Cathedral + Hooded Mask + Schematic Backdrop -->
+    <div class="doom-sanctum-bg" aria-hidden="true">
+      <svg viewBox="0 0 960 620" fill="none" xmlns="http://www.w3.org/2000/svg">
+        <defs>
+          <radialGradient id="cathedralGlow" cx="50%" cy="42%" r="50%">
+            <stop offset="0%" stop-color="#18b87a" stop-opacity="0.34"/>
+            <stop offset="52%" stop-color="#0b3b28" stop-opacity="0.18"/>
+            <stop offset="100%" stop-color="#040706" stop-opacity="0"/>
+          </radialGradient>
+          <linearGradient id="steelMask" x1="0%" y1="0%" x2="100%" y2="100%">
+            <stop offset="0%" stop-color="#475569" stop-opacity="0.45"/>
+            <stop offset="50%" stop-color="#1e293b" stop-opacity="0.55"/>
+            <stop offset="100%" stop-color="#0f172a" stop-opacity="0.35"/>
+          </linearGradient>
+          <linearGradient id="hoodGreen" x1="50%" y1="0%" x2="50%" y2="100%">
+            <stop offset="0%" stop-color="#0e4a31" stop-opacity="0.48"/>
+            <stop offset="100%" stop-color="#04120c" stop-opacity="0.1"/>
+          </linearGradient>
+        </defs>
+        <!-- Cathedral vertical stained-glass lancets -->
+        <ellipse cx="480" cy="275" rx="340" ry="260" fill="url(#cathedralGlow)"/>
+        <g stroke="#18b87a" stroke-opacity="0.12" stroke-width="1">
+          <path d="M180 60V560M230 30V580M290 20V590M360 15V600M600 15V600M670 20V590M730 30V580M780 60V560"/>
+          <path d="M230 140C230 70 360 50 360 15M730 140C730 70 600 50 600 15"/>
+          <circle cx="480" cy="285" r="245" stroke-dasharray="3 9" stroke="#c9a66b" stroke-opacity="0.16"/>
+          <circle cx="480" cy="285" r="195" stroke-dasharray="14 6" stroke-opacity="0.18"/>
+          <line x1="110" y1="285" x2="850" y2="285" stroke-opacity="0.08"/>
+        </g>
+        <!-- Hooded Sovereign Silhouette & Bevelled Iron Mask -->
+        <path d="M480 58C388 58 318 148 302 272L284 468C342 520 408 552 480 552C552 552 618 520 676 468L658 272C642 148 572 58 480 58Z" fill="url(#hoodGreen)" stroke="rgba(24,184,122,0.18)" stroke-width="1.2"/>
+        <path d="M480 118L406 146L390 228L404 338L446 392L480 402L514 392L556 338L570 228L554 146L480 118Z" fill="url(#steelMask)" stroke="rgba(201,166,107,0.22)" stroke-width="1.2"/>
+        <!-- Mask Brow Ridge, Nasal Plate & Respirator Grilles -->
+        <path d="M406 186L480 206L554 186" stroke="rgba(203,213,225,0.28)" stroke-width="1.4"/>
+        <path d="M480 120V398" stroke="rgba(203,213,225,0.16)" stroke-width="1"/>
+        <path d="M432 318L462 326M438 338L464 344M444 358L466 362M528 318L498 326M522 338L496 344M516 358L494 362" stroke="rgba(148,163,184,0.28)" stroke-width="1.6" stroke-linecap="round"/>
+        <!-- Reactive Emerald Visor Eyes -->
+        <path class="bg-eye" d="M420 222L464 234L452 246L418 234Z" fill="#18b87a"/>
+        <path class="bg-eye" d="M540 222L496 234L508 246L542 234Z" fill="#18b87a"/>
+        <!-- Twin Cloak Clasps -->
+        <circle cx="352" cy="442" r="24" stroke="rgba(201,166,107,0.26)" stroke-width="1.4" fill="rgba(10,18,14,0.65)"/>
+        <circle cx="608" cy="442" r="24" stroke="rgba(201,166,107,0.26)" stroke-width="1.4" fill="rgba(10,18,14,0.65)"/>
+        <path d="M376 446C426 476 534 476 584 446" stroke="rgba(201,166,107,0.24)" stroke-width="2" stroke-dasharray="5 4"/>
       </svg>
-      <div class="loader-core"></div>
     </div>
-  </div>
 
-  <div class="doom-shell">
+    <canvas id="doomFxCanvas" class="doom-fx-canvas"></canvas>
+
     <header class="doom-topbar">
       <div class="brand-group">
         <button id="btnToggleRail" class="icon-btn" title="Toggle Sidebar" aria-label="Toggle Sidebar">
@@ -175,10 +210,10 @@ def render_landing_page(public_base_url: str) -> str:
       </nav>
 
       <div class="topbar-right">
-        <div id="acquiredPill" class="acquired-pill" title="Willpower Acquired &amp; Remaining Daily Requests">
-          <span>⟡ ACQUIRED</span>
+        <div id="acquiredPill" class="acquired-pill" title="Session Willpower &amp; Remaining Daily Token Allowance">
+          <span>⟡ WILL</span>
           <span id="acquiredCount" class="acquired-num">1,000</span>
-          <span id="acquiredLeft" class="acquired-left">800 left</span>
+          <span id="acquiredLeft" class="acquired-left">160K left</span>
         </div>
         <button id="btnStatusChip" class="status-chip" type="button" title="Connection &amp; Auth">
           <span id="statusDot" class="dot"></span>
@@ -190,9 +225,9 @@ def render_landing_page(public_base_url: str) -> str:
       </div>
     </header>
 
-    <!-- View 1: ChatGPT-Clean Sovereign Workspace -->
+    <!-- View 1: ChatGPT-Clean Sovereign Workspace (Sidebar closed by default) -->
     <section id="viewWorkspace" class="workspace-view">
-      <aside id="rail" class="rail">
+      <aside id="rail" class="rail collapsed">
         <button id="btnNewThread" class="rail-new-btn" type="button">
           <span>+ New Thread</span>
           <span style="color:var(--brass);font-size:11px;">⌘</span>
@@ -230,16 +265,35 @@ def render_landing_page(public_base_url: str) -> str:
           <div id="chatColumn" class="chat-column">
             <div id="emptyHero" class="empty-hero">
               <div class="eclipse-emblem" aria-hidden="true">
-                <svg class="eclipse-outer" viewBox="0 0 100 100" fill="none">
-                  <circle cx="50" cy="50" r="46" stroke="rgba(201,166,107,0.34)" stroke-width="1" stroke-dasharray="4 6" />
-                  <circle cx="50" cy="4" r="2" fill="#c9a66b" />
-                  <circle cx="50" cy="96" r="2" fill="#c9a66b" />
+                <!-- Outer Rotating Astrolabe & Segmented Eldritch Ring -->
+                <svg class="eclipse-outer" viewBox="0 0 120 120" fill="none">
+                  <circle cx="60" cy="60" r="56" stroke="rgba(201,166,107,0.42)" stroke-width="1" stroke-dasharray="3 3"/>
+                  <circle cx="60" cy="60" r="50" stroke="#18b87a" stroke-width="1.3" stroke-dasharray="22 8 6 8"/>
+                  <polygon points="60,2 63,9 57,9" fill="#c9a66b"/>
+                  <polygon points="60,118 63,111 57,111" fill="#c9a66b"/>
+                  <polygon points="2,60 9,63 9,57" fill="#c9a66b"/>
+                  <polygon points="118,60 111,63 111,57" fill="#c9a66b"/>
                 </svg>
-                <svg class="eclipse-inner" viewBox="0 0 100 100" fill="none">
-                  <polygon points="50,8 88,72 12,72" stroke="rgba(24,184,122,0.32)" stroke-width="1" />
-                  <polygon points="50,92 88,28 12,28" stroke="rgba(201,166,107,0.22)" stroke-width="1" />
+                <!-- Middle Counter-Rotating Sorcerer-Supreme Octagram -->
+                <svg class="eclipse-mid" viewBox="0 0 120 120" fill="none">
+                  <circle cx="60" cy="60" r="41" stroke="rgba(24,184,122,0.5)" stroke-width="0.9" stroke-dasharray="10 4"/>
+                  <rect x="30" y="30" width="60" height="60" stroke="rgba(24,184,122,0.65)" stroke-width="1"/>
+                  <rect x="30" y="30" width="60" height="60" transform="rotate(45 60 60)" stroke="rgba(201,166,107,0.62)" stroke-width="1"/>
                 </svg>
-                <div class="eclipse-ring"></div>
+                <!-- Inner Dual Hexagram Seal -->
+                <svg class="eclipse-inner" viewBox="0 0 120 120" fill="none">
+                  <polygon points="60,24 91,78 29,78" stroke="#18b87a" stroke-width="1.15" stroke-opacity="0.72"/>
+                  <polygon points="60,96 91,42 29,42" stroke="#c9a66b" stroke-width="1.15" stroke-opacity="0.65"/>
+                </svg>
+                <!-- Center Iron Mask Crest -->
+                <div class="mandala-crest">
+                  <svg width="26" height="26" viewBox="0 0 24 24" fill="none">
+                    <path d="M12 2L4.5 5.5L3.5 13L7 19.5L12 22L17 19.5L20.5 13L19.5 5.5L12 2Z" fill="#08100d" stroke="#c9a66b" stroke-width="1.4"/>
+                    <path d="M7 10L10.5 11.2L10 12.2L6.8 11Z" fill="#18b87a"/>
+                    <path d="M17 10L13.5 11.2L14 12.2L17.2 11Z" fill="#18b87a"/>
+                    <path d="M12 4V20" stroke="rgba(201,166,107,0.38)" stroke-width="0.9"/>
+                  </svg>
+                </div>
               </div>
               <div class="hero-kicker">LATVERIAN SANCTUM // MILO</div>
               <h1>What shall we execute?</h1>
@@ -428,6 +482,7 @@ def render_landing_page(public_base_url: str) -> str:
     </div>
   </div>
 
+  <script src="/web-assets/doom_fx.js"></script>
   <script src="/web-assets/workspace.js"></script>
 </body>
 </html>"""
