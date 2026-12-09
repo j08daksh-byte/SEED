@@ -64,46 +64,43 @@ a:hover { text-decoration: underline; }
   position: fixed;
   inset: 0;
   pointer-events: none;
-  z-index: 1;
+  z-index: 2;
 }
 
-.doom-sanctum-bg {
+.doom-poster-layer {
   position: fixed;
   inset: 0;
   pointer-events: none;
   z-index: 0;
-  display: grid;
-  place-items: center;
-  opacity: 0.34;
-  transition: opacity 0.45s ease, filter 0.45s ease;
-  -webkit-mask-image: radial-gradient(circle at center, rgba(0,0,0,0.95) 20%, rgba(0,0,0,0.45) 55%, transparent 82%);
-  mask-image: radial-gradient(circle at center, rgba(0,0,0,0.95) 20%, rgba(0,0,0,0.45) 55%, transparent 82%);
+  background-image: url("/web-assets/doom_poster.jpg");
+  background-size: cover;
+  background-position: center center;
+  background-repeat: no-repeat;
+  opacity: 0.56;
+  filter: saturate(1.12) contrast(1.06);
+  transition: opacity 0.45s ease, transform 0.8s ease, filter 0.45s ease;
 }
 
-.doom-sanctum-bg svg {
-  width: min(92vw, 960px);
-  height: auto;
-  transition: transform 0.6s ease;
+.doom-veil-layer {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 1;
+  background:
+    radial-gradient(ellipse 52% 54% at 50% 48%, rgba(4, 7, 6, 0.36) 0%, rgba(4, 7, 6, 0.52) 60%, rgba(3, 5, 4, 0.86) 100%),
+    linear-gradient(180deg, rgba(4, 7, 6, 0.52) 0%, rgba(4, 7, 6, 0.16) 45%, rgba(4, 7, 6, 0.78) 100%);
+  transition: opacity 0.45s ease;
 }
 
-.doom-shell.casting .doom-sanctum-bg {
-  opacity: 0.54;
-  filter: drop-shadow(0 0 28px rgba(24, 184, 122, 0.22));
-}
-
-.doom-shell.casting .doom-sanctum-bg .bg-eye {
-  opacity: 1;
-  filter: drop-shadow(0 0 10px #18b87a);
-}
-
-.bg-eye {
-  opacity: 0.65;
-  transition: opacity 0.35s ease, filter 0.35s ease;
+.doom-shell.casting .doom-poster-layer {
+  opacity: 0.74;
+  transform: scale(1.015);
+  filter: saturate(1.24) contrast(1.1);
 }
 
 .doom-topbar, .workspace-view, .panel-view {
   position: relative;
-  z-index: 2;
+  z-index: 3;
 }
 
 @keyframes spinSlow { to { transform: rotate(360deg); } }

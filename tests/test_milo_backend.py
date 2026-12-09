@@ -1461,9 +1461,11 @@ def test_web_workspace_assets_context_sync_and_url_guard(client, auth_headers):
     css_resp = client.get("/web-assets/workspace.css")
     js_resp = client.get("/web-assets/workspace.js")
     fx_resp = client.get("/web-assets/doom_fx.js")
+    poster_resp = client.get("/web-assets/doom_poster.jpg")
     assert css_resp.status_code == 200 and "--emerald" in css_resp.text
     assert js_resp.status_code == 200 and "consumeHashPair" in js_resp.text
     assert fx_resp.status_code == 200 and "doomFxPulse" in fx_resp.text
+    assert poster_resp.status_code == 200 and int(poster_resp.headers.get("content-length", "0")) > 10000
 
     home = client.get("/")
     assert home.status_code == 200 and 'id="viewWorkspace"' in home.text and 'id="viewSpec"' in home.text

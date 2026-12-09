@@ -64,35 +64,39 @@ html, body {
   position: fixed;
   inset: 0;
   pointer-events: none;
-  z-index: 1;
+  z-index: 2;
 }
 
-.sp-sanctum-bg {
+.sp-poster-layer {
   position: fixed;
   inset: 0;
   pointer-events: none;
   z-index: 0;
-  display: grid;
-  place-items: center;
-  opacity: 0.3;
-  transition: opacity 0.4s ease, filter 0.4s ease;
-  -webkit-mask-image: radial-gradient(circle at center, rgba(0,0,0,0.92) 22%, rgba(0,0,0,0.4) 58%, transparent 84%);
-  mask-image: radial-gradient(circle at center, rgba(0,0,0,0.92) 22%, rgba(0,0,0,0.4) 58%, transparent 84%);
+  background-image: url("doom_poster.jpg");
+  background-size: cover;
+  background-position: 18% 32%;
+  background-repeat: no-repeat;
+  opacity: 0.4;
+  filter: saturate(1.14) contrast(1.08);
+  transition: opacity 0.4s ease, transform 0.6s ease;
 }
-.sp-sanctum-bg svg { width: 112%; height: auto; }
-.milo-app.casting .sp-sanctum-bg {
-  opacity: 0.52;
-  filter: drop-shadow(0 0 18px rgba(24, 184, 122, 0.25));
+
+.sp-veil-layer {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 1;
+  background: radial-gradient(ellipse 85% 70% at 50% 45%, rgba(4, 7, 6, 0.52) 0%, rgba(4, 7, 6, 0.84) 78%, rgba(3, 5, 4, 0.94) 100%);
 }
-.milo-app.casting .sp-bg-eye {
-  opacity: 1;
-  filter: drop-shadow(0 0 8px #18b87a);
+
+.milo-app.casting .sp-poster-layer {
+  opacity: 0.56;
+  transform: scale(1.02);
 }
-.sp-bg-eye { opacity: 0.6; transition: opacity 0.3s ease, filter 0.3s ease; }
 
 .milo-header, .banner-alert, .chat-feed, .suggestion-strip, .composer-wrap, .drawer {
   position: relative;
-  z-index: 2;
+  z-index: 3;
 }
 
 /* Header */

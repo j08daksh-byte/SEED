@@ -138,50 +138,9 @@ def render_landing_page(public_base_url: str) -> str:
 </head>
 <body>
   <div id="doomShell" class="doom-shell">
-    <!-- Atmospheric Doctor Doom Cathedral + Hooded Mask + Schematic Backdrop -->
-    <div class="doom-sanctum-bg" aria-hidden="true">
-      <svg viewBox="0 0 960 620" fill="none" xmlns="http://www.w3.org/2000/svg">
-        <defs>
-          <radialGradient id="cathedralGlow" cx="50%" cy="42%" r="50%">
-            <stop offset="0%" stop-color="#18b87a" stop-opacity="0.34"/>
-            <stop offset="52%" stop-color="#0b3b28" stop-opacity="0.18"/>
-            <stop offset="100%" stop-color="#040706" stop-opacity="0"/>
-          </radialGradient>
-          <linearGradient id="steelMask" x1="0%" y1="0%" x2="100%" y2="100%">
-            <stop offset="0%" stop-color="#475569" stop-opacity="0.45"/>
-            <stop offset="50%" stop-color="#1e293b" stop-opacity="0.55"/>
-            <stop offset="100%" stop-color="#0f172a" stop-opacity="0.35"/>
-          </linearGradient>
-          <linearGradient id="hoodGreen" x1="50%" y1="0%" x2="50%" y2="100%">
-            <stop offset="0%" stop-color="#0e4a31" stop-opacity="0.48"/>
-            <stop offset="100%" stop-color="#04120c" stop-opacity="0.1"/>
-          </linearGradient>
-        </defs>
-        <!-- Cathedral vertical stained-glass lancets -->
-        <ellipse cx="480" cy="275" rx="340" ry="260" fill="url(#cathedralGlow)"/>
-        <g stroke="#18b87a" stroke-opacity="0.12" stroke-width="1">
-          <path d="M180 60V560M230 30V580M290 20V590M360 15V600M600 15V600M670 20V590M730 30V580M780 60V560"/>
-          <path d="M230 140C230 70 360 50 360 15M730 140C730 70 600 50 600 15"/>
-          <circle cx="480" cy="285" r="245" stroke-dasharray="3 9" stroke="#c9a66b" stroke-opacity="0.16"/>
-          <circle cx="480" cy="285" r="195" stroke-dasharray="14 6" stroke-opacity="0.18"/>
-          <line x1="110" y1="285" x2="850" y2="285" stroke-opacity="0.08"/>
-        </g>
-        <!-- Hooded Sovereign Silhouette & Bevelled Iron Mask -->
-        <path d="M480 58C388 58 318 148 302 272L284 468C342 520 408 552 480 552C552 552 618 520 676 468L658 272C642 148 572 58 480 58Z" fill="url(#hoodGreen)" stroke="rgba(24,184,122,0.18)" stroke-width="1.2"/>
-        <path d="M480 118L406 146L390 228L404 338L446 392L480 402L514 392L556 338L570 228L554 146L480 118Z" fill="url(#steelMask)" stroke="rgba(201,166,107,0.22)" stroke-width="1.2"/>
-        <!-- Mask Brow Ridge, Nasal Plate & Respirator Grilles -->
-        <path d="M406 186L480 206L554 186" stroke="rgba(203,213,225,0.28)" stroke-width="1.4"/>
-        <path d="M480 120V398" stroke="rgba(203,213,225,0.16)" stroke-width="1"/>
-        <path d="M432 318L462 326M438 338L464 344M444 358L466 362M528 318L498 326M522 338L496 344M516 358L494 362" stroke="rgba(148,163,184,0.28)" stroke-width="1.6" stroke-linecap="round"/>
-        <!-- Reactive Emerald Visor Eyes -->
-        <path class="bg-eye" d="M420 222L464 234L452 246L418 234Z" fill="#18b87a"/>
-        <path class="bg-eye" d="M540 222L496 234L508 246L542 234Z" fill="#18b87a"/>
-        <!-- Twin Cloak Clasps -->
-        <circle cx="352" cy="442" r="24" stroke="rgba(201,166,107,0.26)" stroke-width="1.4" fill="rgba(10,18,14,0.65)"/>
-        <circle cx="608" cy="442" r="24" stroke="rgba(201,166,107,0.26)" stroke-width="1.4" fill="rgba(10,18,14,0.65)"/>
-        <path d="M376 446C426 476 534 476 584 446" stroke="rgba(201,166,107,0.24)" stroke-width="2" stroke-dasharray="5 4"/>
-      </svg>
-    </div>
+    <!-- Atmospheric Blended Poster & Subtle Technical Field -->
+    <div class="doom-poster-layer" aria-hidden="true"></div>
+    <div class="doom-veil-layer" aria-hidden="true"></div>
 
     <canvas id="doomFxCanvas" class="doom-fx-canvas"></canvas>
 

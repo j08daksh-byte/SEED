@@ -8,26 +8,8 @@
 </head>
 <body>
   <div id="miloAppRoot" class="milo-app">
-    <div class="sp-sanctum-bg" aria-hidden="true">
-      <svg viewBox="0 0 420 640" fill="none" xmlns="http://www.w3.org/2000/svg">
-        <defs>
-          <radialGradient id="spGlow" cx="50%" cy="42%" r="52%">
-            <stop offset="0%" stop-color="#18b87a" stop-opacity="0.3"/>
-            <stop offset="100%" stop-color="#040706" stop-opacity="0"/>
-          </radialGradient>
-        </defs>
-        <ellipse cx="210" cy="270" rx="190" ry="220" fill="url(#spGlow)"/>
-        <g stroke="#18b87a" stroke-opacity="0.12" stroke-width="1">
-          <path d="M55 40V580M95 20V600M140 15V610M280 15V610M325 20V600M365 40V580"/>
-          <circle cx="210" cy="275" r="145" stroke-dasharray="3 7" stroke="#c9a66b" stroke-opacity="0.18"/>
-          <circle cx="210" cy="275" r="112" stroke-dasharray="12 5" stroke-opacity="0.18"/>
-        </g>
-        <path d="M210 105C154 105 112 162 104 242L94 378C130 412 170 432 210 432C250 432 290 412 326 378L316 242C308 162 266 105 210 105Z" fill="rgba(12,56,38,0.34)" stroke="rgba(24,184,122,0.18)" stroke-width="1"/>
-        <path d="M210 144L162 164L154 220L164 294L190 328L210 336L230 328L256 294L266 220L258 164L210 144Z" fill="rgba(30,41,59,0.48)" stroke="rgba(201,166,107,0.22)" stroke-width="1"/>
-        <path class="sp-bg-eye" d="M172 214L200 222L192 231L170 222Z" fill="#18b87a"/>
-        <path class="sp-bg-eye" d="M248 214L220 222L228 231L250 222Z" fill="#18b87a"/>
-      </svg>
-    </div>
+    <div class="sp-poster-layer" aria-hidden="true"></div>
+    <div class="sp-veil-layer" aria-hidden="true"></div>
     <canvas id="doomFxCanvas" class="sp-fx-canvas"></canvas>
 
     <!-- Top Header -->
